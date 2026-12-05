@@ -72,7 +72,25 @@ fn dark_theme(window: &mut Window, cx: &mut App) {
     Theme::global_mut(cx).font_family = ui::FONT.into();
 }
 
+/// Release builds have no console: send `eprintln!` output to a log file instead, so problems
+/// seen while using the installed app can be diagnosed afterwards.
+#[cfg(not(debug_assertions))]
+fn log_to_file() {
+    use std::os::windows::io::IntoRawHandle;
+    unsafe extern "system" {
+        fn SetStdHandle(std_handle: u32, handle: *mut std::ffi::c_void) -> i32;
+    }
+    const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+    let _ = std::fs::create_dir_all(token::data_dir());
+    if let Ok(file) = std::fs::File::create(token::data_dir().join("app.log")) {
+        // std looks the handle up on every write, so this redirects all later eprintln!s.
+        unsafe { SetStdHandle(STD_ERROR_HANDLE, file.into_raw_handle()) };
+    }
+}
+
 fn main() {
+    #[cfg(not(debug_assertions))]
+    log_to_file();
     gpui_kit::application().with_assets(icons::Assets).run(|cx| {
         gpui_kit::init(cx);
         if let Err(err) = cx.text_system().add_fonts(icons::fonts()) {

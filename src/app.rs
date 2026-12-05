@@ -55,6 +55,8 @@ pub enum Route {
     Collection(String),
     /// Catalog artist page.
     Artist(String),
+    /// A "Browse Categories" tile from the search page.
+    Category { id: String, name: String },
 }
 
 impl Route {
@@ -70,6 +72,8 @@ impl Route {
             Route::Artists => "lib:artists".into(),
             Route::MusicVideos => "lib:videos".into(),
             Route::Artist(id) => format!("artist:{id}"),
+            Route::Search => "categories".into(),
+            Route::Category { id, .. } => format!("category:{id}"),
             _ => return None,
         })
     }
@@ -140,11 +144,31 @@ impl AppView {
                 this.library.update(cx, |lib, cx| lib.connect(api, cx));
                 this.load_route(cx);
             }
+            PlayerEvent::Debug(v) => {
+                let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+                let route = match s("route").as_str() {
+                    "search" => Route::Search,
+                    "collection" => Route::Collection(s("id")),
+                    "category" => Route::Category { id: s("id"), name: s("name") },
+                    "artist" => Route::Artist(s("id")),
+                    _ => Route::Home,
+                };
+                this.navigate(route, cx);
+                if v["term"].is_string() {
+                    let (app, window, term) = (cx.entity(), this.window, s("term"));
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| app.update(cx, |app, cx| app.search_for(term, window, cx)));
+                    });
+                }
+            }
         })
         .detach();
         cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
                 let term = input.read(cx).value().trim().to_string();
+                if matches!(event, InputEvent::PressEnter { .. }) && !term.is_empty() {
+                    this.library.update(cx, |lib, _| lib.record_search(&term));
+                }
                 this.search_debounce = Some(cx.spawn(async move |this, cx| {
                     // Wait for a typing pause so each keystroke doesn't fire a request.
                     cx.background_executor().timer(Duration::from_millis(220)).await;
@@ -205,8 +229,41 @@ impl AppView {
             return;
         }
         self.reset_list_tools(cx);
+        if route == Route::Search {
+            // Like the Mac app: going to Search puts the cursor in the search field.
+            let (search, window) = (self.search.clone(), self.window);
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| search.update(cx, |s, cx| s.focus(window, cx)));
+            });
+        }
         self.history.push(std::mem::replace(&mut self.route, route));
         self.load_route(cx);
+        cx.notify();
+    }
+
+    /// Search for a term as if it was typed (history chips; setting the field's text by code
+    /// doesn't fire its change event).
+    pub(crate) fn search_for(&mut self, term: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |s, cx| s.set_value(term.clone(), window, cx));
+        self.search_term = term.clone();
+        if !term.is_empty() {
+            self.library.update(cx, |lib, cx| {
+                lib.record_search(&term);
+                lib.load(&format!("search:{term}"), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    /// "Try again" after a failed fetch.
+    pub(crate) fn retry(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.library.update(cx, |lib, _| lib.retry(key));
+        if key.starts_with("search:") {
+            let key = key.to_string();
+            self.library.update(cx, |lib, cx| lib.load(&key, cx));
+        } else {
+            self.load_route(cx);
+        }
         cx.notify();
     }
 
@@ -257,7 +314,15 @@ impl AppView {
 
     /// Open whatever a card shows: playlists/albums get their page, artists theirs, stations play.
     pub(crate) fn open_item(&mut self, item: &Item, cx: &mut Context<Self>) {
-        self.library.update(cx, |lib, _| lib.remember(item));
+        let from_search = (self.route == Route::Search && !self.search_term.is_empty()).then(|| self.search_term.clone());
+        self.library.update(cx, |lib, _| {
+            lib.remember(item);
+            // What you open from search results becomes "Recently Searched".
+            if let Some(term) = &from_search {
+                lib.record_search(term);
+                lib.record_item(item);
+            }
+        });
         match item.kind {
             Kind::Playlist | Kind::Album => self.navigate(Route::Collection(item.id.clone()), cx),
             Kind::Artist => {

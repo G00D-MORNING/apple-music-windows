@@ -72,8 +72,21 @@ pub enum Page {
     Lyrics(Vec<Line>),
 }
 
+/// Recent searches, shown on the empty search page like the Mac app's "Recently Searched".
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct History {
+    pub terms: Vec<String>,
+    pub items: Vec<Item>,
+}
+
+const HISTORY_TERMS: usize = 8;
+const HISTORY_ITEMS: usize = 12;
+
 pub struct Library {
     api: Option<Api>,
+    pub history: History,
+    /// Pages/collections whose last fetch failed (the UI offers "Try Again" instead of spinning).
+    failed: HashSet<String>,
     pub playlists: Vec<Item>,
     pub pins: Vec<Item>,
     pub recent: Vec<Item>,
@@ -90,6 +103,8 @@ impl Library {
     pub fn new() -> Self {
         Self {
             api: None,
+            history: cache_read("search-history").unwrap_or_default(),
+            failed: HashSet::new(),
             playlists: cache_read("playlists-v3").unwrap_or_default(),
             pins: cache_read("pins-v2").unwrap_or_default(),
             recent: cache_read("recent-v2").unwrap_or_default(),
@@ -126,6 +141,38 @@ impl Library {
         self.pages.get(key).cloned()
     }
 
+    pub fn failed(&self, key: &str) -> bool {
+        self.failed.contains(key)
+    }
+
+    /// Forget a failed fetch so the next `open`/`load` tries again.
+    pub fn retry(&mut self, key: &str) {
+        self.failed.remove(key);
+        self.fresh.remove(key);
+    }
+
+    pub fn record_search(&mut self, term: &str) {
+        let h = &mut self.history;
+        h.terms.retain(|t| !t.eq_ignore_ascii_case(term));
+        h.terms.insert(0, term.to_string());
+        h.terms.truncate(HISTORY_TERMS);
+        cache_write("search-history", &self.history);
+    }
+
+    pub fn record_item(&mut self, item: &Item) {
+        let h = &mut self.history;
+        h.items.retain(|i| i.id != item.id);
+        h.items.insert(0, item.clone());
+        h.items.truncate(HISTORY_ITEMS);
+        cache_write("search-history", &self.history);
+    }
+
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        self.history = History::default();
+        cache_write("search-history", &self.history);
+        cx.notify();
+    }
+
     /// A collection was opened: show the cached copy now, refresh it first in line.
     pub fn open(&mut self, id: &str, cx: &mut Context<Self>) {
         if !self.tracks.contains_key(id) {
@@ -134,7 +181,10 @@ impl Library {
             }
         }
         if let Some(item) = self.find(id).cloned() {
-            self.refresh_tracks(item, cx);
+            // Detach: dropping a GPUI task cancels it, which left pages stuck on "Lädt …".
+            if let Some(task) = self.refresh_tracks(item, cx) {
+                task.detach();
+            }
         }
     }
 
@@ -152,21 +202,25 @@ impl Library {
             return;
         }
         let key = key.to_string();
+        self.failed.remove(&key);
         cx.spawn(async move |this, cx| {
             let result = fetch_page(&api, &key).await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(page) => {
-                    if cacheable {
-                        cache_write(&format!("page-{key}"), &page);
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(page) => {
+                        if cacheable {
+                            cache_write(&format!("page-{key}"), &page);
+                        }
+                        this.index(&page);
+                        this.pages.insert(key, Arc::new(page));
                     }
-                    this.index(&page);
-                    this.pages.insert(key, Arc::new(page));
-                    cx.notify();
+                    Err(err) => {
+                        eprintln!("library: page {key}: {err:#}");
+                        this.fresh.remove(&key);
+                        this.failed.insert(key);
+                    }
                 }
-                Err(err) => {
-                    eprintln!("library: page {key}: {err:#}");
-                    this.fresh.remove(&key);
-                }
+                cx.notify();
             });
         })
         .detach();
@@ -271,6 +325,7 @@ impl Library {
         if !self.fresh.insert(item.id.clone()) {
             return None;
         }
+        self.failed.remove(&item.id);
         Some(cx.spawn(async move |this, cx| {
             let result = api.get_all(&path).await;
             let _ = this.update(cx, |this, cx| match result {
@@ -283,6 +338,8 @@ impl Library {
                 Err(err) => {
                     eprintln!("library: tracks of {}: {err:#}", item.id);
                     this.fresh.remove(&item.id); // retry next time it is opened
+                    this.failed.insert(item.id);
+                    cx.notify();
                 }
             });
         }))
@@ -324,7 +381,10 @@ impl Library {
     fn invalidate(&mut self, id: &str, cx: &mut Context<Self>) {
         self.fresh.remove(id);
         if let Some(item) = self.find(id).cloned() {
-            self.refresh_tracks(item, cx);
+            // Detach: dropping a GPUI task cancels it, which left pages stuck on "Lädt …".
+            if let Some(task) = self.refresh_tracks(item, cx) {
+                task.detach();
+            }
         }
     }
 
@@ -501,13 +561,15 @@ async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
         }
         "search" => {
             let term = urlencode(arg);
-            let v = api.get(&api.catalog(&format!("/search?term={term}&types=songs,albums,artists,playlists,stations&limit=12"))).await?;
+            let v = api.get(&api.catalog(&format!("/search?term={term}&types=songs,albums,artists,playlists,stations&limit=12&with=topResults"))).await?;
             let r = &v["results"];
             let lib = api
                 .get(&format!("/v1/me/library/search?term={term}&types=library-songs,library-albums,library-playlists&limit=10"))
                 .await
                 .unwrap_or_default();
+            let top: Vec<Item> = items(&data(&r["topResults"])).into_iter().filter(|i| i.kind != Kind::Song).collect();
             let mut shelves = vec![
+                shelf("Top-Ergebnisse", ShelfStyle::Covers, top),
                 Shelf { title: "Titel".into(), style: ShelfStyle::Songs, items: Vec::new(), tracks: tracks(&data(&r["songs"])) },
                 shelf("Künstler:innen", ShelfStyle::Round, items(&data(&r["artists"]))),
                 shelf("Alben", ShelfStyle::Covers, items(&data(&r["albums"]))),
@@ -527,6 +589,29 @@ async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
             Page::Shelves(shelves.into_iter().filter(|s| !s.items.is_empty() || !s.tracks.is_empty()).collect())
         }
         "artist" => Page::Artist(artist_page(api, arg).await?),
+        // "Browse Categories" tiles of the search page (Apple Music curators like "Deutschrap").
+        "categories" => {
+            let v = api.get(&format!("/v1/recommendations/{}?name=search-landing&platform=web", api.storefront)).await?;
+            let tiles: Vec<Item> = data(&v).iter().flat_map(|g| items(&data(&g["relationships"]["contents"]))).collect();
+            Page::Items(tiles)
+        }
+        // A category: the curator's editorial grouping, one shelf per section.
+        "category" => {
+            let c = api.get(&api.catalog(&format!("/apple-curators/{arg}?include=grouping&platform=web"))).await?;
+            let grouping = c["data"][0]["relationships"]["grouping"]["data"][0]["id"].as_str().unwrap_or_default().to_string();
+            let g = api.get(&format!("/v1/editorial/{}/groupings/{grouping}?platform=web", api.storefront)).await?;
+            let sections = data(&g["data"][0]["relationships"]["tabs"]["data"][0]["relationships"]["children"]);
+            Page::Shelves(
+                sections
+                    .iter()
+                    .filter_map(|s| {
+                        let list = items(&data(&s["relationships"]["contents"]));
+                        let title = s["attributes"]["name"].as_str()?;
+                        (!list.is_empty()).then(|| shelf(title, ShelfStyle::Covers, list))
+                    })
+                    .collect(),
+            )
+        }
         "lib" => match arg {
             "songs" => {
                 let mut list = tracks(&api.get_all("/v1/me/library/songs").await?);

@@ -89,7 +89,7 @@ impl AppView {
             Route::Collection(id) => self.collection(&id, tint, cx),
             Route::Artist(id) => match page(&format!("artist:{id}")).as_deref() {
                 Some(Page::Artist(a)) => self.artist(a.clone(), tint, window, cx),
-                _ => loading("Künstler:in"),
+                _ => self.pending("Künstler:in", &format!("artist:{id}"), cx),
             },
             Route::AllPlaylists => {
                 let items = lib.playlists.clone();
@@ -101,21 +101,25 @@ impl AppView {
             }
             Route::Albums => match page("lib:albums").as_deref() {
                 Some(Page::Items(items)) => self.grid_page("Alben", items.clone(), window, cx),
-                _ => loading("Alben"),
+                _ => self.pending("Alben", "lib:albums", cx),
             },
             Route::Artists => match page("lib:artists").as_deref() {
                 Some(Page::Items(items)) => self.artist_list(items.clone(), cx),
-                _ => loading("Künstler:innen"),
+                _ => self.pending("Künstler:innen", "lib:artists", cx),
             },
             Route::Songs => match page("lib:songs").as_deref() {
                 Some(Page::Tracks(t)) => self.song_list("Titel", Arc::new(t.clone()), cx),
-                _ => loading("Titel"),
+                _ => self.pending("Titel", "lib:songs", cx),
             },
             Route::MusicVideos => match page("lib:videos").as_deref() {
                 Some(Page::Tracks(t)) => self.song_list("Musikvideos", Arc::new(t.clone()), cx),
-                _ => loading("Musikvideos"),
+                _ => self.pending("Musikvideos", "lib:videos", cx),
             },
             Route::Search => self.search_page(window, cx),
+            Route::Category { id, name } => match page(&format!("category:{id}")).as_deref() {
+                Some(Page::Shelves(s)) => self.shelves_page(Some(name), s.clone(), window, cx),
+                _ => self.pending(&name, &format!("category:{id}"), cx),
+            },
             r => {
                 let (title, key) = match r {
                     Route::Home => ("Home", "home"),
@@ -124,8 +128,8 @@ impl AppView {
                     _ => ("Für dich", "foryou"),
                 };
                 match page(key).as_deref() {
-                    Some(Page::Shelves(s)) => self.shelves_page(Some(title), s.clone(), window, cx),
-                    _ => loading(title),
+                    Some(Page::Shelves(s)) => self.shelves_page(Some(title.into()), s.clone(), window, cx),
+                    _ => self.pending(title, key, cx),
                 }
             }
         }
@@ -150,12 +154,17 @@ impl AppView {
         };
         let mode = if item.kind == Kind::Album { RowMode::Album } else { RowMode::Playlist };
         let now = self.now.0.clone();
+        let failed = self.library.read(cx).failed(id);
+        let retry_id = id.to_string();
         list(self.list.clone(), move |ix, _, cx| {
             if ix == 0 {
                 return header.render(&ctx).into_any_element();
             }
             let Some(tracks) = tracks.as_ref() else {
-                return div().px_10().py_4().text_color(color::text2()).child(if ix == 1 { "Lädt…" } else { "" }).into_any_element();
+                if ix != 1 {
+                    return div().into_any_element();
+                }
+                return if failed { retry_box(&ctx.app, &retry_id).into_any_element() } else { div().px_10().py_4().text_color(color::text2()).child("Lädt …").into_any_element() };
             };
             match tracks.get(ix - 1) {
                 Some(track) => {
@@ -180,20 +189,20 @@ impl AppView {
 
     // ── Shelves (Home, New, Radio, For You, Search results) ────────────────────────────────
 
-    fn shelves_page(&mut self, title: Option<&'static str>, shelves: Vec<Shelf>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn shelves_page(&mut self, title: Option<String>, shelves: Vec<Shelf>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ctx = self.ctx(cx);
         let mut body = Vec::new();
         for (i, s) in shelves.iter().enumerate() {
             body.push(shelf(i, s, &ctx, window, cx).into_any_element());
         }
         v_flex()
-            .id(SharedString::from(format!("shelves-{}", title.unwrap_or("search"))))
+            .id(SharedString::from(format!("shelves-{}", title.as_deref().unwrap_or("search"))))
             .size_full()
             .overflow_y_scroll()
             .pt(px(if title.is_some() { 60. } else { 0. }))
             .pb(px(BOTTOM))
             .gap_8()
-            .when_some(title, |d, t| d.child(page_title(t).px_10()))
+            .when_some(title, |d, t| d.child(page_title_owned(t).px_10()))
             .children(body)
             .into_any_element()
     }
@@ -252,7 +261,7 @@ impl AppView {
                     .child(page_title(title))
                     .child(div().text_size(px(13.)).text_color(color::text3()).child(format!("{count} Titel")))
                     .child(div().flex_1())
-                    .child(header_buttons("list", tracks.clone(), &ctx)),
+                    .child(header_buttons("list", Some(tracks.clone()), None, &ctx)),
             )
             .child(column_header(RowMode::Library, &ctx))
             .child(
@@ -328,13 +337,13 @@ impl AppView {
 
     fn search_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let term = self.search_term.clone();
-        let results = (!term.is_empty())
-            .then(|| self.library.read(cx).page(&format!("search:{term}")))
-            .flatten();
+        let key = format!("search:{term}");
+        let results = (!term.is_empty()).then(|| self.library.read(cx).page(&key)).flatten();
         let body = match results.as_deref() {
+            _ if term.is_empty() => self.search_landing(window, cx),
             Some(Page::Shelves(s)) if !s.is_empty() => self.shelves_page(None, s.clone(), window, cx),
             Some(Page::Shelves(_)) => hint(&format!("Keine Ergebnisse für „{term}“")),
-            _ if term.is_empty() => hint("Suche in Apple Music und deiner Mediathek."),
+            _ if self.library.read(cx).failed(&key) => retry_box(&cx.entity().downgrade(), &key).into_any_element(),
             _ => hint("Suche …"),
         };
         v_flex()
@@ -344,13 +353,14 @@ impl AppView {
             .child(
                 div().px_10().pt_4().pb_6().child(
                     div()
-                        .max_w(px(560.))
-                        .h(px(40.))
-                        .px_3()
+                        .max_w(px(680.))
+                        .h(px(44.))
+                        .px_4()
                         .flex()
                         .items_center()
-                        .gap_2()
-                        .rounded(px(10.))
+                        .gap_3()
+                        .rounded(px(12.))
+                        .text_size(px(15.))
                         .bg(white().opacity(0.08))
                         .border_1()
                         .border_color(color::stroke())
@@ -362,11 +372,89 @@ impl AppView {
                                 cx.stop_propagation();
                             }
                         })
-                        .child(icon("magnifyingglass", 14.).text_color(color::text2()))
+                        .child(icon("magnifyingglass", 16.).text_color(color::text2()))
                         .child(div().flex_1().child(Input::new(&self.search).appearance(false).cleanable(true))),
                 ),
             )
             .child(div().flex_1().min_h_0().child(body))
+            .into_any_element()
+    }
+
+    /// Empty search: "Recently Searched" (terms and opened items) and "Browse Categories".
+    fn search_landing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ctx = self.ctx(cx);
+        let history = self.library.read(cx).history.clone();
+        let tiles = match self.library.read(cx).page("categories").as_deref() {
+            Some(Page::Items(t)) => t.clone(),
+            _ => Vec::new(),
+        };
+        // Tile grid fills the width with 2-4 columns, like the Mac app.
+        let width = f32::from(window.viewport_size().width) - 240. - 80.;
+        let cols = if width > 1100. { 4. } else if width > 700. { 3. } else { 2. };
+        let tile_w = ((width - (cols - 1.) * 20.) / cols).floor();
+        let mut tile_els = Vec::new();
+        for (i, t) in tiles.iter().enumerate() {
+            tile_els.push(category_tile(i, t, tile_w, &ctx, cx).into_any_element());
+        }
+        let mut item_cards = Vec::new();
+        for (i, item) in history.items.iter().enumerate() {
+            item_cards.push(card(i, item, 150., &ctx, cx).into_any_element());
+        }
+        let library = self.library.clone();
+        v_flex()
+            .id("search-landing")
+            .size_full()
+            .overflow_y_scroll()
+            .pb(px(BOTTOM))
+            .gap_8()
+            .when(!history.terms.is_empty() || !history.items.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .flex_none()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .px_10()
+                                .child(shelf_title("Zuletzt gesucht").flex_1())
+                                .child(
+                                    div()
+                                        .id("clear-history")
+                                        .pb_3()
+                                        .text_size(px(13.))
+                                        .text_color(color::accent())
+                                        .cursor_pointer()
+                                        .hover(|s| s.opacity(0.8))
+                                        .child("Löschen")
+                                        .on_click(move |_, _, cx| library.update(cx, |l, cx| l.clear_history(cx))),
+                                ),
+                        )
+                        .child(div().px_10().flex().flex_wrap().gap_2().children(history.terms.iter().enumerate().map(|(i, term)| {
+                            let (app, term) = (ctx.app.clone(), term.clone());
+                            h_flex()
+                                .id(("term", i))
+                                .h(px(32.))
+                                .px_3()
+                                .gap_2()
+                                .rounded_full()
+                                .bg(white().opacity(0.08))
+                                .hover(|s| s.bg(white().opacity(0.14)))
+                                .cursor_pointer()
+                                .text_size(px(13.))
+                                .child(icon("clock", 12.).text_color(color::text2()))
+                                .child(term.clone())
+                                .on_click(move |_, window, cx| {
+                                    let _ = app.update(cx, |app, cx| app.search_for(term.clone(), window, cx));
+                                })
+                        })))
+                        .when(!item_cards.is_empty(), |d| d.child(h_flex().id("history-items").items_start().px_10().gap_5().overflow_x_scroll().children(item_cards))),
+                )
+            })
+            .child(
+                v_flex()
+                    .flex_none()
+                    .child(shelf_title("Kategorien durchsuchen").px_10())
+                    .child(div().px_10().flex().flex_wrap().gap_5().children(tile_els)),
+            )
             .into_any_element()
     }
 
@@ -523,6 +611,21 @@ fn loading(title: &str) -> AnyElement {
         .into_any_element()
 }
 
+impl AppView {
+    /// Page not there yet: "Loading …", or "Try again" if its fetch failed.
+    fn pending(&self, title: &str, key: &str, cx: &mut Context<Self>) -> AnyElement {
+        if !self.library.read(cx).failed(key) {
+            return loading(title);
+        }
+        v_flex()
+            .size_full()
+            .pt(px(60.))
+            .child(page_title_owned(title.to_string()).px_10())
+            .child(retry_box(&cx.entity().downgrade(), key))
+            .into_any_element()
+    }
+}
+
 fn hint(text: &str) -> AnyElement {
     div().px_10().text_size(px(14.)).text_color(color::text3()).child(text.to_string()).into_any_element()
 }
@@ -565,19 +668,78 @@ pub fn play_pill(id: &'static str, label: &'static str, symbol: Option<&'static 
         .child(label)
 }
 
-fn header_buttons(id: &'static str, tracks: Arc<Vec<Track>>, ctx: &Ctx) -> impl IntoElement {
-    let (p1, p2, t1, t2) = (ctx.player.clone(), ctx.player.clone(), tracks.clone(), tracks);
+/// Shuffle + Play. Works before the songs are loaded: then it fetches them first and plays.
+fn header_buttons(id: &'static str, tracks: Option<Arc<Vec<Track>>>, item: Option<Item>, ctx: &Ctx) -> impl IntoElement {
+    let go = |how: How| {
+        let (ctx, tracks, item) = (ctx.clone(), tracks.clone().filter(|t| !t.is_empty()), item.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| match (&tracks, &item) {
+            (Some(t), _) => start(&ctx.player, t.clone(), how, cx),
+            (None, Some(item)) => play_item(&ctx, item, how, cx),
+            _ => {}
+        }
+    };
     h_flex()
         .gap_3()
         .child(
             round_button(SharedString::from(format!("{id}-shuffle")), "shuffle", 36., 14.)
                 .bg(white().opacity(0.14))
-                .on_click(move |_, _, cx| p2.update(cx, |p, cx| p.play_shuffled(t2.clone(), cx))),
+                .on_click(go(How::Shuffle)),
         )
+        .child(play_pill("play-all", "Abspielen", Some("play.fill")).w(px(130.)).on_click(go(How::Play)))
+}
+
+#[derive(Clone, Copy)]
+enum How {
+    Play,
+    Shuffle,
+    Next,
+    Later,
+}
+
+fn start(player: &Entity<Player>, tracks: Arc<Vec<Track>>, how: How, cx: &mut App) {
+    player.update(cx, |p, cx| match how {
+        How::Play => p.play(tracks, 0, cx),
+        How::Shuffle => p.play_shuffled(tracks, cx),
+        How::Next => p.play_next(tracks.to_vec(), cx),
+        How::Later => p.play_later(tracks.to_vec(), cx),
+    });
+}
+
+/// Play a playlist/album, fetching its songs first if they aren't loaded yet.
+fn play_item(ctx: &Ctx, item: &Item, how: How, cx: &mut App) {
+    let task = ctx.library.update(cx, |l, cx| l.tracks_of(item, cx));
+    let player = ctx.player.clone();
+    cx.spawn(async move |cx| {
+        if let Some(t) = task.await {
+            cx.update(|cx| start(&player, t, how, cx));
+        }
+    })
+    .detach();
+}
+
+/// "Couldn't load" with a Try Again button, instead of an endless spinner.
+fn retry_box(app: &WeakEntity<AppView>, key: &str) -> impl IntoElement {
+    let (app, key) = (app.clone(), key.to_string());
+    v_flex()
+        .px_10()
+        .py_6()
+        .gap_3()
+        .items_start()
+        .child(div().text_size(px(14.)).text_color(color::text2()).child("Konnte nicht geladen werden."))
         .child(
-            play_pill("play-all", "Abspielen", Some("play.fill"))
-                .w(px(130.))
-                .on_click(move |_, _, cx| p1.update(cx, |p, cx| p.play(t1.clone(), 0, cx))),
+            div()
+                .id("retry")
+                .px_4()
+                .py_1()
+                .rounded_full()
+                .bg(white().opacity(0.12))
+                .hover(|s| s.bg(white().opacity(0.18)))
+                .cursor_pointer()
+                .text_size(px(13.))
+                .child("Erneut versuchen")
+                .on_click(move |_, _, cx| {
+                    let _ = app.update(cx, |app, cx| app.retry(&key, cx));
+                }),
         )
 }
 
@@ -592,7 +754,6 @@ impl Header {
     fn render(&self, ctx: &Ctx) -> impl IntoElement {
         let count = self.tracks.as_ref().map_or(0, |t| t.len());
         let total: u64 = self.tracks.as_ref().map_or(0, |t| t.iter().map(|t| t.duration_ms).sum());
-        let tracks = self.tracks.clone().unwrap_or_default();
         let kind = if self.item.kind == Kind::Album { "Album" } else { "Playlist" };
         let item = self.item.clone();
         let library = ctx.library.clone();
@@ -640,7 +801,7 @@ impl Header {
                             })
                             .child(div().pt_1().text_size(px(12.)).text_color(color::text3()).child(format!("{count} Titel · {}", fmt_total(total))))
                             .child(
-                                h_flex().pt_5().gap_3().child(header_buttons("hdr", Arc::new(tracks.to_vec()), ctx)).child(
+                                h_flex().pt_5().gap_3().child(header_buttons("hdr", self.tracks.clone(), Some(self.item.clone()), ctx)).child(
                                     crate::player_bar::more_button("hdr-more").bg(white().opacity(0.14)).size(px(36.)).dropdown_menu(move |menu, _, _| {
                                         collection_menu(menu, &item, &library)
                                     }),
@@ -814,22 +975,9 @@ pub fn go_to(library: &Entity<Library>, app: &WeakEntity<AppView>, track: &Track
 }
 
 fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx) -> PopupMenu {
-    let play = |shuffle: bool, next: Option<bool>| {
-        let (library, player, item) = (ctx.library.clone(), ctx.player.clone(), item.clone());
-        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
-            let task = library.update(cx, |l, cx| l.tracks_of(&item, cx));
-            let player = player.clone();
-            cx.spawn(async move |cx| {
-                let Some(t) = task.await else { return };
-                player.update(cx, |p, cx| match next {
-                    Some(true) => p.play_next(t.to_vec(), cx),
-                    Some(false) => p.play_later(t.to_vec(), cx),
-                    None if shuffle => p.play_shuffled(t, cx),
-                    None => p.play(t, 0, cx),
-                });
-            })
-            .detach();
-        }
+    let play = |how: How| {
+        let (ctx, item) = (ctx.clone(), item.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| play_item(&ctx, &item, how, cx)
     };
     if item.kind == Kind::Station {
         let (player, item) = (ctx.player.clone(), item.clone());
@@ -839,11 +987,11 @@ fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx) -> PopupMenu {
         return menu;
     }
     let (library, it) = (ctx.library.clone(), item.clone());
-    menu.item(PopupMenuItem::new("Abspielen").on_click(play(false, None)))
-        .item(PopupMenuItem::new("Zufällig").on_click(play(true, None)))
+    menu.item(PopupMenuItem::new("Abspielen").on_click(play(How::Play)))
+        .item(PopupMenuItem::new("Zufällig").on_click(play(How::Shuffle)))
         .separator()
-        .item(PopupMenuItem::new("Als Nächstes spielen").on_click(play(false, Some(true))))
-        .item(PopupMenuItem::new("Zuletzt spielen").on_click(play(false, Some(false))))
+        .item(PopupMenuItem::new("Als Nächstes spielen").on_click(play(How::Next)))
+        .item(PopupMenuItem::new("Zuletzt spielen").on_click(play(How::Later)))
         .when(!item.library, |m| {
             m.separator().item(PopupMenuItem::new("Zur Mediathek hinzufügen").on_click(move |_, _, cx| {
                 let ty = if it.kind == Kind::Album { "albums" } else { "playlists" };
@@ -1038,4 +1186,47 @@ mod tests {
         assert_eq!(titles(arrange(&list, "", (SortKey::Duration, true))), ["b", "c", "A"]);
         assert_eq!(titles(arrange(&list, "BO", (SortKey::Default, false))), ["c"]);
     }
+}
+
+/// A "Browse Categories" tile: the category's artwork in a wide rounded card, name on top.
+fn category_tile(i: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> impl IntoElement {
+    let h = (w * 0.56).round();
+    let art_src = item.artwork.as_deref().and_then(|a| images::image(a, w as u32, cx));
+    let bg = item.bg_color.as_deref().and_then(crate::ui::hex).unwrap_or(color::hover());
+    // Apple writes "Apple Music\u{a0}Rock" with a no-break space on some tiles.
+    let name = item.name.replace('\u{a0}', " ").trim_start_matches("Apple Music ").to_string();
+    let (app, id, title) = (ctx.app.clone(), item.id.clone(), name.clone());
+    div()
+        .id(("category", i))
+        .relative()
+        .w(px(w))
+        .h(px(h))
+        .flex_none()
+        .rounded(px(12.))
+        .overflow_hidden()
+        .bg(bg)
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .when_some(art_src, |d, a| d.child(img(a).size_full().rounded(px(12.)).object_fit(ObjectFit::Cover)))
+        .child(div().absolute().inset_0().rounded(px(12.)).bg(linear_gradient(
+            180.,
+            linear_color_stop(black().opacity(0.0), 0.55),
+            linear_color_stop(black().opacity(0.55), 1.0),
+        )))
+        .child(
+            div()
+                .absolute()
+                .left(px(14.))
+                .bottom(px(12.))
+                .right(px(14.))
+                .truncate()
+                .font_family(DISPLAY_FONT)
+                .text_size(px(17.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(white())
+                .child(name),
+        )
+        .on_click(move |_, _, cx| {
+            let _ = app.update(cx, |app, cx| app.navigate(Route::Category { id: id.clone(), name: title.clone() }, cx));
+        })
 }

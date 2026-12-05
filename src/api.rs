@@ -1,8 +1,8 @@
 //! Apple Music API (the web player's amp-api host) plus the on-disk cache every view renders from first.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use futures::{AsyncReadExt as _, future::try_join_all};
 use gpui_kit::http_client::{AsyncBody, HttpClient, Method, Request};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -13,6 +13,23 @@ use crate::token::data_dir;
 const HOST: &str = "https://amp-api.music.apple.com";
 /// Max page size the library endpoints accept.
 const PAGE: usize = 100;
+
+/// HTTP status of a failed request, so callers can tell server hiccups (5xx) from real errors.
+#[derive(Debug)]
+pub struct Status(pub u16);
+
+impl std::fmt::Display for Status {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "HTTP {}", self.0)
+    }
+}
+
+impl std::error::Error for Status {}
+
+/// Worth retrying: network errors and 5xx (Apple's library pages fail like that now and then).
+fn retryable(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Status>().is_none_or(|s| s.0 >= 500)
+}
 
 #[derive(Clone)]
 pub struct Api {
@@ -44,13 +61,23 @@ impl Api {
         let mut bytes = Vec::new();
         res.body_mut().read_to_end(&mut bytes).await?;
         if !res.status().is_success() {
-            return Err(anyhow!("{method} {path}: {} {}", res.status(), String::from_utf8_lossy(&bytes)));
+            let detail = format!("{method} {path}: {}", String::from_utf8_lossy(&bytes));
+            return Err(anyhow::Error::new(Status(res.status().as_u16())).context(detail));
         }
         Ok(if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes)? })
     }
 
     pub async fn get(&self, path: &str) -> Result<Value> {
-        self.request(Method::GET, path, None).await
+        let mut attempt = 0;
+        loop {
+            match self.request(Method::GET, path, None).await {
+                Err(err) if attempt < 2 && retryable(&err) => {
+                    attempt += 1;
+                    smol::Timer::after(Duration::from_millis(400 * attempt)).await;
+                }
+                result => return result,
+            }
+        }
     }
 
     pub async fn post(&self, path: &str, body: Option<Value>) -> Result<Value> {

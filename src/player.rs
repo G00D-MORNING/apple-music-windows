@@ -19,6 +19,8 @@ const AHEAD: usize = 3;
 pub enum PlayerEvent {
     /// Logged in: the API can be used with this user token and storefront.
     Connected { user_token: String, storefront: String },
+    /// Debug builds only: UI commands sent from DevTools, so tests don't need mouse input.
+    Debug(Value),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -122,12 +124,21 @@ impl Player {
                     self.start_at(0, cx);
                 }
             }
-            Some("item") => self.on_item(&e),
+            Some("item") => {
+                self.on_item(&e);
+                eprintln!("player: item {:?} -> index {:?} window {:?} queue {}", e["id"], self.index, self.window, self.queue.len());
+            }
             Some("time") => {
                 self.time = e["time"].as_f64().unwrap_or(0.0);
                 self.duration = e["duration"].as_f64().unwrap_or(0.0);
             }
             Some("started") => eprintln!("player: setQueue took {} ms", e["ms"]),
+            // Debug builds only: lets tests drive the same code path as a click (window.ipc from DevTools).
+            Some("debugApp") if cfg!(debug_assertions) => cx.emit(PlayerEvent::Debug(e.clone())),
+            Some("debugPlay") if cfg!(debug_assertions) => {
+                let tracks: Vec<Track> = serde_json::from_value(e["tracks"].clone()).unwrap_or_default();
+                if e["shuffle"] == true { self.play_shuffled(Arc::new(tracks), cx) } else { self.play(Arc::new(tracks), 0, cx) }
+            }
             Some("error") => {
                 eprintln!("engine error: {}", s("message"));
                 self.error = Some(s("message"));
