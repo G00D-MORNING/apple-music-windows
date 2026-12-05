@@ -1,0 +1,125 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>engine</title>
+<script>
+// Hidden audio engine. Served as https://amr.apple.com/ so the web player token
+// (root_https_origin: apple.com) and Apple's CORS accept us. AMR_DEV_TOKEN is injected by Rust.
+// Rust owns the queue; MusicKit only ever holds a small window of it.
+const send = (type, data = {}) => window.ipc.postMessage(JSON.stringify({ type, ...data }));
+let music, graph, lastTick = -1;
+
+document.addEventListener('musickitloaded', async () => {
+  try {
+    music = await MusicKit.configure({
+      developerToken: window.AMR_DEV_TOKEN,
+      app: { name: 'AppleMusicRust', build: '0.2.0' },
+    });
+    const E = MusicKit.Events;
+    music.addEventListener(E.playbackStateDidChange, () =>
+      send('state', { state: MusicKit.PlaybackStates[music.playbackState] }));
+    music.addEventListener(E.nowPlayingItemDidChange, () => {
+      const i = music.nowPlayingItem;
+      send('item', i ? {
+        id: i.id, title: i.title, artist: i.artistName, album: i.albumName ?? '',
+        durationMs: i.playbackDuration ?? 0, artwork: i.attributes?.artwork?.url ?? null,
+      } : { id: null });
+    });
+    music.addEventListener(E.playbackTimeDidChange, () => {
+      const tick = Math.floor(music.currentPlaybackTime * 4); // 4 updates per second are plenty
+      if (tick === lastTick) return;
+      lastTick = tick;
+      send('time', { time: music.currentPlaybackTime, duration: music.currentPlaybackDuration });
+    });
+    music.addEventListener(E.mediaPlaybackError, (e) => send('error', { message: 'playback: ' + (e?.message ?? e) }));
+    send('ready', { authorized: music.isAuthorized, storefront: music.storefrontId, userToken: music.musicUserToken || null });
+    if (music.isAuthorized) warmup();
+  } catch (e) {
+    send('error', { message: 'configure: ' + e });
+  }
+});
+
+// MusicKit does its subscription check (~0.7 s) and boots the Widevine CDM on the first play.
+// Do both at startup so the first click is as fast as later ones.
+async function warmup() {
+  try {
+    await music.me();
+    const access = await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+      initDataTypes: ['cenc'], audioCapabilities: [{ contentType: 'audio/mp4;codecs="mp4a.40.2"' }],
+    }]);
+    await access.createMediaKeys();
+  } catch (e) { send('error', { message: 'warmup: ' + e }); }
+}
+
+// Track from Rust (see api::Track) -> MusicKit media item, so MusicKit skips refetching metadata.
+function toItem(t) {
+  const id = t.catalog_id ?? t.id;
+  return {
+    id,
+    type: t.catalog_id ? (t.video ? 'music-videos' : 'songs') : 'library-songs',
+    attributes: {
+      name: t.title, artistName: t.artist, albumName: t.album, durationInMillis: t.duration_ms,
+      artwork: t.artwork ? { url: t.artwork, width: 1200, height: 1200 } : undefined,
+      playParams: t.catalog_id ? { id, kind: t.video ? 'musicVideo' : 'song' } : { id, kind: 'song', isLibrary: true },
+    },
+  };
+}
+
+function hookAudio() {
+  if (graph) return graph;
+  const el = document.querySelector('audio, video');
+  if (!el) throw new Error('no media element yet');
+  const ctx = new AudioContext();
+  const src = ctx.createMediaElementSource(el);
+  const filters = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000].map((f) => {
+    const b = ctx.createBiquadFilter();
+    b.type = 'peaking'; b.frequency.value = f; b.Q.value = 1.0; b.gain.value = 0;
+    return b;
+  });
+  // Pre-gain so boosted bands don't clip (a +9 dB bass boost peaked at 2.5x full scale).
+  const pre = ctx.createGain();
+  [src, pre, ...filters].reduce((a, b) => (a.connect(b), b)).connect(ctx.destination);
+  graph = { ctx, filters, pre };
+  return graph;
+}
+
+const guard = (name, f) => async (...args) => {
+  try { await f(...args); } catch (e) { send('error', { message: `${name}: ${e}` }); }
+};
+
+window.amr = {
+  authorize: guard('authorize', async () => {
+    const token = await music.authorize();
+    send('authorized', { userToken: token, storefront: music.storefrontId });
+    warmup();
+  }),
+  setQueue: guard('setQueue', async (tracks, play) => {
+    const t0 = performance.now();
+    await music.setQueue({ items: tracks.map(toItem), startPlaying: play });
+    send('started', { ms: Math.round(performance.now() - t0) });
+  }),
+  append: guard('append', async (tracks) => { await music.playLater({ items: tracks.map(toItem) }); }),
+  playNext: guard('playNext', async (tracks) => { await music.playNext({ items: tracks.map(toItem) }); }),
+  // Shuffle toggled or queue edited in Rust: swap what MusicKit plays after the current song.
+  replaceUpcoming: guard('replaceUpcoming', async (tracks) => {
+    music.queue.removeQueueItems((_, i) => i > music.queue.position);
+    if (tracks.length) await music.playLater({ items: tracks.map(toItem) });
+  }),
+  playStation: guard('playStation', async (id) => { await music.setQueue({ station: id, startPlaying: true }); }),
+  repeatOne: guard('repeatOne', async (on) => { music.repeatMode = on ? 1 : 0; }),
+  toggle: guard('toggle', async () => { music.isPlaying ? music.pause() : await music.play(); }),
+  next: guard('next', async () => { await music.skipToNextItem(); }),
+  prev: guard('prev', async () => { await music.skipToPreviousItem(); }),
+  seek: guard('seek', async (t) => { await music.seekToTime(t); }),
+  volume: guard('volume', async (v) => { music.volume = v; }),
+  // When our queue runs out, MusicKit keeps playing similar music (the Mac app's ∞ Autoplay).
+  autoplay: guard('autoplay', async (on) => { music.autoplayEnabled = on; }),
+  eq: guard('eq', async (gainsDb) => {
+    const g = hookAudio();
+    await g.ctx.resume();
+    g.filters.forEach((f, i) => (f.gain.value = gainsDb[i] ?? 0));
+    const maxBoost = Math.max(0, ...gainsDb);
+    g.pre.gain.value = Math.pow(10, -maxBoost / 20);
+  }),
+};
+</script>
+<script src="https://js-cdn.music.apple.com/musickit/v3/musickit.js" async></script>
