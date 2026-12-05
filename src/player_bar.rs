@@ -195,7 +195,8 @@ impl PlayerBar {
     /// The pill's "…" menu, like the Mac mini player's: favourite, links, equalizer, autoplay.
     fn more_menu(&self, track: Option<crate::api::Track>, favourite: bool) -> impl IntoElement {
         let (player, library, app) = (self.player.clone(), self.library.clone(), self.app.clone());
-        more_button("more").dropdown_menu(move |menu, _, cx| {
+        // The pill sits at the bottom edge, so its menu opens upwards.
+        more_button("more").dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| {
             let autoplay = player.read(cx).settings.autoplay;
             let (p_eq, p_auto) = (player.clone(), player.clone());
             let menu = match track.clone().filter(|t| t.catalog_id.is_some()) {

@@ -311,10 +311,7 @@ impl AppView {
             .when(!selected, |d| d.hover(|s| s.bg(color::hover())))
             .child(div().w(px(22.)).flex().justify_center().child(leading))
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                eprintln!("DEBUG nav click");
-                this.navigate(route.clone(), cx)
-            }))
+            .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
     }
 
     fn nav(&self, id: &'static str, route: Route, symbol: &'static str, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -537,8 +534,7 @@ impl Render for AppView {
                 this.search.update(cx, |s, cx| s.focus(window, cx));
             }))
             // Clicking empty space gives keyboard focus back to the app (space = play/pause).
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                eprintln!("DEBUG mouse down {:?}", e.position);
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 this.player.read(cx).release_focus();
                 window.focus(&this.focus, cx);
             }))
