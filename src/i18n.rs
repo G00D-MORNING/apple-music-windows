@@ -12,8 +12,27 @@ thread_local! {
     static LANG: Cell<usize> = const { Cell::new(0) };
 }
 
+/// `code` is one of CODES or "system" (the Windows display language).
 pub fn set_language(code: &str) {
+    let code = if code == "system" { system() } else { code };
     LANG.set(CODES.iter().position(|c| *c == code).unwrap_or(0));
+}
+
+/// The Windows display language when the app has it, else English.
+pub fn system() -> &'static str {
+    // Primary language id of the user's UI language (low 10 bits of the LANGID).
+    match unsafe { windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3ff {
+        0x07 => "de",
+        0x0a => "es",
+        0x0c => "fr",
+        0x04 => "zh",
+        _ => "en",
+    }
+}
+
+/// Code of the language shown now ("de", "en", …).
+pub fn code() -> &'static str {
+    CODES[lang()]
 }
 
 pub fn lang() -> usize {
@@ -203,8 +222,21 @@ const TABLE: &[(&str, [&str; 4])] = &[
     ("Der Equalizer ist aus.", ["The equalizer is off.", "El ecualizador está desactivado.", "L'égaliseur est désactivé.", "均衡器已关闭。"]),
     // Login
     ("Bei Apple Music anmelden", ["Sign In to Apple Music", "Iniciar sesión en Apple Music", "Se connecter à Apple Music", "登录 Apple Music"]),
-    ("Melde dich mit deiner Apple ID an, um deine Mediathek zu sehen.", ["Sign in with your Apple ID to see your library.", "Inicia sesión con tu Apple ID para ver tu biblioteca.", "Connectez-vous avec votre identifiant Apple pour voir votre bibliothèque.", "使用你的 Apple ID 登录以查看资料库。"]),
-    ("Anmelden", ["Sign In", "Iniciar sesión", "Se connecter", "登录"]),
+    ("Melde dich mit deinem Apple Account an, um deine Mediathek, deine Playlists und über 100 Millionen Titel zu hören.", ["Sign in with your Apple Account to listen to your library, your playlists and over 100 million songs.", "Inicia sesión con tu cuenta de Apple para escuchar tu biblioteca, tus playlists y más de 100 millones de canciones.", "Connectez-vous avec votre compte Apple pour écouter votre bibliothèque, vos playlists et plus de 100 millions de morceaux.", "使用你的 Apple 账户登录，收听你的资料库、播放列表和超过 1 亿首歌曲。"]),
+    ("Mit Apple Account anmelden", ["Sign In with Apple Account", "Iniciar sesión con la cuenta de Apple", "Se connecter avec un compte Apple", "使用 Apple 账户登录"]),
+    ("Die Anmeldung wurde abgebrochen. Versuche es noch einmal.", ["Sign-in was cancelled. Please try again.", "Se canceló el inicio de sesión. Inténtalo de nuevo.", "La connexion a été annulée. Veuillez réessayer.", "登录已取消。请重试。"]),
+    ("Die Anmeldung läuft direkt über Apple. Dein Passwort sieht und speichert diese App nie.", ["You sign in directly with Apple. This app never sees or stores your password.", "Inicias sesión directamente con Apple. Esta app nunca ve ni guarda tu contraseña.", "Vous vous connectez directement auprès d'Apple. Cette app ne voit ni n'enregistre jamais votre mot de passe.", "你将直接通过 Apple 登录。此 App 不会看到或存储你的密码。"]),
+    ("Abmelden …", ["Sign Out …", "Cerrar sesión…", "Se déconnecter…", "退出登录…"]),
+    ("Abmelden?", ["Sign Out?", "¿Cerrar sesión?", "Se déconnecter ?", "退出登录？"]),
+    ("Abmelden", ["Sign Out", "Cerrar sesión", "Se déconnecter", "退出登录"]),
+    ("Deine Mediathek wird von diesem PC entfernt. Du kannst dich jederzeit wieder anmelden.", ["Your library will be removed from this PC. You can sign in again at any time.", "Tu biblioteca se eliminará de este PC. Puedes volver a iniciar sesión en cualquier momento.", "Votre bibliothèque sera supprimée de ce PC. Vous pouvez vous reconnecter à tout moment.", "你的资料库将从这台电脑中移除。你可以随时重新登录。"]),
+    ("System", ["System", "Sistema", "Système", "系统"]),
+    // Windows: taskbar menu, notification area, window
+    ("Nächster Titel#skip", ["Next Song", "Siguiente canción", "Morceau suivant", "下一首"]),
+    ("Apple Music öffnen", ["Open Apple Music", "Abrir Apple Music", "Ouvrir Apple Music", "打开 Apple Music"]),
+    ("Beenden", ["Quit", "Salir", "Quitter", "退出"]),
+    ("Steuerung im Taskleistenmenü", ["Controls in the taskbar menu", "Controles en el menú de la barra de tareas", "Commandes dans le menu de la barre des tâches", "任务栏菜单中的播放控制"]),
+    ("Beim Schließen im Hintergrund weiterspielen", ["Keep playing in the background when closed", "Seguir reproduciendo en segundo plano al cerrar", "Continuer la lecture en arrière-plan à la fermeture", "关闭窗口后在后台继续播放"]),
 ];
 
 #[cfg(test)]

@@ -3,6 +3,8 @@
 
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
+use futures::StreamExt as _;
+
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
@@ -17,6 +19,7 @@ use crate::{
     pages::SortKey,
     player::{Player, PlayerEvent},
     player_bar::{Panel, Panels, PlayerBar},
+    settings::Settings,
     token,
     ui::{u, Tint, caption_buttons, color, h_flex, hex, icon, rim_button, round_button, v_flex},
 };
@@ -31,7 +34,7 @@ const CAPTION_W: f32 = 138.;
 /// Keyboard shortcuts: (action, label, default key); changeable in the settings.
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("TogglePlay", "Wiedergabe / Pause", "space"),
-    ("NextTrack", "Nächster Titel", "ctrl-right"),
+    ("NextTrack", "Nächster Titel#skip", "ctrl-right"),
     ("PreviousTrack", "Vorheriger Titel", "ctrl-left"),
     ("VolumeUp", "Lauter", "ctrl-up"),
     ("VolumeDown", "Leiser", "ctrl-down"),
@@ -167,11 +170,23 @@ pub struct AppView {
     pub(crate) panel_drag: bool,
     /// The open page's animated cover (one at a time).
     pub(crate) motion: Option<Entity<crate::motion::MotionView>>,
+    /// Card under the pointer, the one it left, a counter restarting their grow/shrink, the
+    /// hovered card's animated cover and the second's wait before it starts.
+    pub(crate) hover: Option<SharedString>,
+    pub(crate) hover_prev: Option<SharedString>,
+    pub(crate) hover_gen: usize,
+    pub(crate) hover_motion: Option<Entity<crate::motion::MotionView>>,
+    hover_wait: Option<Task<()>>,
     search_debounce: Option<Task<()>>,
     /// Track list of the open collection; recreated per page so each opens at the top.
     pub(crate) list: ListState,
     pub(crate) list_key: (String, usize),
     pub(crate) lyrics_scroll: ScrollHandle,
+    /// Lyrics line shown as current, and whether the list is still gliding to it.
+    pub(crate) lyrics_line: Option<usize>,
+    pub(crate) lyrics_follow: bool,
+    /// Interface language the views were last set up for (see `i18n`).
+    lang: usize,
     /// What lists highlight; re-render only when it changes, not on every time tick.
     pub(crate) now: (Option<String>, bool),
     dev_token: Option<String>,
@@ -317,6 +332,19 @@ impl AppView {
         })
         .detach();
 
+        // Other copies of the app and the notification area icon talk to this window.
+        if let Some(mut commands) = crate::shell::attach(window) {
+            cx.spawn(async move |this, cx| {
+                while let Some(command) = commands.next().await {
+                    if this.update(cx, |this, cx| this.on_shell(command, cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        crate::shell::taskbar_menu(Settings::load().taskbar_controls, cx);
+
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut this = Self {
@@ -340,12 +368,20 @@ impl AppView {
             closing: None,
             panel_drag: false,
             motion: None,
+            hover: None,
+            hover_prev: None,
+            hover_gen: 0,
+            hover_motion: None,
+            hover_wait: None,
             video_open: false,
             video_area: Rc::default(),
             search_debounce: None,
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             list_key: (String::new(), 0),
             lyrics_scroll: ScrollHandle::new(),
+            lyrics_line: None,
+            lyrics_follow: false,
+            lang: crate::i18n::lang(),
             now: (None, false),
             dev_token: None,
             focus,
@@ -353,6 +389,87 @@ impl AppView {
         };
         this.load_route(cx);
         this
+    }
+
+    /// Signed out: back to the sign-in screen with nothing of the account left on this PC.
+    fn sign_out(&mut self, cx: &mut Context<Self>) {
+        self.player.update(cx, |p, cx| p.logout(cx));
+        crate::api::clear_user_cache();
+        self.library.update(cx, |l, cx| {
+            *l = Library::new();
+            cx.notify();
+        });
+        self.panels.update(cx, |p, cx| {
+            p.open = None;
+            cx.notify();
+        });
+        self.history.clear();
+        self.route = Route::Home;
+        self.motion = None;
+        self.video_open = false;
+        self.search_term.clear();
+        cx.notify();
+    }
+
+    /// A card was entered or left (see `shelves::on_hover`).
+    pub(crate) fn hover_card(&mut self, key: SharedString, hovered: bool, motion: Option<String>, px: f32, radius: f32, cx: &mut Context<Self>) {
+        if hovered {
+            if self.hover.as_ref() == Some(&key) {
+                return;
+            }
+            if let Some(old) = self.hover.replace(key.clone()) {
+                self.hover_prev = Some(old);
+            }
+            self.hover_motion = None;
+            self.hover_wait = motion.filter(|_| self.player.read(cx).settings.motion).map(|url| {
+                // Only after resting on the card a second, so sweeping across a shelf starts nothing.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.hover.as_ref() == Some(&key) {
+                            this.hover_motion = Some(cx.new(|cx| crate::motion::MotionView::new(url, px as u32, false, radius, cx)));
+                            cx.notify();
+                        }
+                    });
+                })
+            });
+        } else if self.hover.as_ref() == Some(&key) {
+            self.hover_prev = self.hover.take();
+            self.hover_motion = None;
+            self.hover_wait = None;
+        } else {
+            return;
+        }
+        self.hover_gen += 1;
+        cx.notify();
+    }
+
+    /// Leaving a page: nothing stays hovered.
+    fn clear_hover(&mut self) {
+        self.hover = None;
+        self.hover_prev = None;
+        self.hover_motion = None;
+        self.hover_wait = None;
+    }
+
+    fn on_shell(&mut self, command: crate::shell::Command, cx: &mut Context<Self>) {
+        use crate::shell::Command;
+        match command {
+            Command::Show => crate::shell::show(),
+            Command::Toggle => self.player.update(cx, |p, cx| p.toggle(cx)),
+            Command::Next => self.player.update(cx, |p, cx| p.next(cx)),
+            Command::Previous => self.player.update(cx, |p, cx| p.previous(cx)),
+            // Nothing is drawn while hidden; animated covers stop decoding too.
+            Command::Hidden => {
+                self.motion = None;
+                self.clear_hover();
+                cx.notify();
+            }
+            Command::Quit => {
+                crate::shell::remove_icon();
+                cx.quit();
+            }
+        }
     }
 
     pub(crate) fn navigate(&mut self, route: Route, cx: &mut Context<Self>) {
@@ -369,6 +486,7 @@ impl AppView {
         }
         // Going somewhere else tucks the video away (it keeps playing; the pill brings it back).
         self.video_open = false;
+        self.clear_hover();
         self.history.push(std::mem::replace(&mut self.route, route));
         self.page_anim += 1;
         self.load_route(cx);
@@ -434,6 +552,7 @@ impl AppView {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         if let Some(route) = self.history.pop() {
+            self.clear_hover();
             self.sort = (SortKey::Default, false);
             self.route = route;
             self.page_anim += 1;
@@ -702,12 +821,13 @@ impl AppView {
                     .children(fav_row)
                     .children(playlist_rows),
             )
-            .child(self.profile_button(profile.name, avatar))
+            .child(self.profile_button(profile.name, avatar, cx))
     }
 
     /// Your name at the bottom of the sidebar; opens settings like the web player's menu.
-    fn profile_button(&self, name: String, avatar: Option<ImageSource>) -> impl IntoElement {
+    fn profile_button(&self, name: String, avatar: Option<ImageSource>, cx: &mut Context<Self>) -> impl IntoElement {
         let player = self.player.clone();
+        let app = cx.entity().downgrade();
         div().flex_none().px(u(12.)).pb(u(8.)).child(
             gpui_kit::component::button::Button::new("profile")
                 .ghost()
@@ -726,6 +846,16 @@ impl AppView {
                     let (p1, p2) = (player.clone(), player.clone());
                     menu.item(PopupMenuItem::new(tr("Einstellungen …")).on_click(move |_, window, cx| crate::dialogs::settings(p1.clone(), window, cx)))
                         .item(PopupMenuItem::new(tr("Equalizer …")).on_click(move |_, window, cx| crate::dialogs::equalizer(p2.clone(), window, cx)))
+                        .separator()
+                        .item(PopupMenuItem::new(tr("Abmelden …")).on_click({
+                            let app = app.clone();
+                            move |_, window, cx| {
+                                let app = app.clone();
+                                crate::dialogs::confirm(tr("Abmelden?"), tr("Deine Mediathek wird von diesem PC entfernt. Du kannst dich jederzeit wieder anmelden.").into(), tr("Abmelden"), window, cx, move |cx| {
+                                    let _ = app.update(cx, |app, cx| app.sign_out(cx));
+                                });
+                            }
+                        }))
                 }),
         )
     }
@@ -816,7 +946,9 @@ impl AppView {
                     .rounded_full()
                     .border_1()
                     .border_color(white().opacity(0.16))
-                    .bg(white().opacity(0.04))
+                    // Nearly solid, so it stays readable over the tiles scrolling under it.
+                    .bg(hsla(0., 0., 0.14, 0.95))
+                    .shadow_md()
                     // Not part of the draggable title bar; clicks go to the field.
                     .occlude()
                     .on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -834,6 +966,8 @@ impl AppView {
                     .rounded_full()
                     .border_1()
                     .border_color(white().opacity(0.16))
+                    .bg(hsla(0., 0., 0.14, 0.95))
+                    .shadow_md()
                     .occlude()
                     .child(segment("scope-catalog", "Apple Music", false))
                     .child(segment("scope-library", tr("Deine Mediathek"), true)),
@@ -960,16 +1094,90 @@ impl AppView {
             .into_any_element()
     }
 
-    fn login(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+    /// Signed out: the whole window is a sign-in page in Apple's style. The sign-in itself is
+    /// Apple's own page (MusicKit's popup); this app never sees the password.
+    fn login(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let player = self.player.read(cx);
+        let (language, error) = (player.settings.language.clone(), player.error.clone().filter(|e| e.starts_with("authorize")));
+        let ready = self.dev_token.is_some();
+        div()
             .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(crate::icons::wordmark().h(u(40.)).w(u(202.)).text_color(white()))
-            .child(div().font_family(crate::ui::DISPLAY_FONT).text_2xl().font_weight(FontWeight::SEMIBOLD).child(tr("Bei Apple Music anmelden")))
-            .child(div().text_sm().text_color(color::text2()).child(tr("Melde dich mit deiner Apple ID an, um deine Mediathek zu sehen.")))
-            .child(crate::pages::play_pill("login", tr("Anmelden"), None).on_click(cx.listener(|this, _, _, cx| this.player.read(cx).authorize())))
+            .relative()
+            .bg(rgb(0x1c1c1e))
+            // Apple Music's red glowing in from the top.
+            .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(rgb(0xfa2d48).opacity(0.22), 0.), linear_color_stop(rgb(0xfa2d48).opacity(0.), 0.6))))
+            .child(div().absolute().top_0().left_0().right_0().h(u(50.)).window_control_area(WindowControlArea::Drag))
+            .child(
+                v_flex()
+                    .absolute()
+                    .inset_0()
+                    .items_center()
+                    .justify_center()
+                    .child(img("amr/app-icon.png").size(u(104.)).rounded(u(23.)).shadow_2xl())
+                    .child(h_flex().pt(u(28.)).gap(u(6.)).child(icon("apple.logo", 30.)).child(div().font_family(crate::ui::DISPLAY_FONT).text_size(u(34.)).font_weight(FontWeight::BOLD).child("Music")))
+                    .child(div().pt(u(14.)).font_family(crate::ui::DISPLAY_FONT).text_size(u(22.)).font_weight(FontWeight::BOLD).child(tr("Bei Apple Music anmelden")))
+                    .child(
+                        div()
+                            .pt(u(8.))
+                            .max_w(u(380.))
+                            .text_center()
+                            .text_size(u(14.))
+                            .line_height(u(20.))
+                            .text_color(color::text2())
+                            .child(tr("Melde dich mit deinem Apple Account an, um deine Mediathek, deine Playlists und über 100 Millionen Titel zu hören.")),
+                    )
+                    .child(
+                        h_flex()
+                            .id("login")
+                            .mt(u(28.))
+                            .w(u(300.))
+                            .h(u(44.))
+                            .gap(u(8.))
+                            .justify_center()
+                            .rounded(u(12.))
+                            .bg(white())
+                            .text_color(black())
+                            .text_size(u(15.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(ready, |d| d.cursor_pointer().hover(|s| s.bg(white().opacity(0.88))).active(|s| s.bg(white().opacity(0.75))))
+                            .when(!ready, |d| d.opacity(0.5))
+                            .child(icon("apple.logo", 16.))
+                            .child(tr("Mit Apple Account anmelden"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.player.update(cx, |p, cx| {
+                                    p.error = None;
+                                    p.authorize();
+                                    cx.notify();
+                                })
+                            })),
+                    )
+                    .when_some(error, |d, _| d.child(div().pt(u(12.)).text_size(u(12.)).text_color(rgb(0xff6961)).child(tr("Die Anmeldung wurde abgebrochen. Versuche es noch einmal."))))
+                    .child(
+                        div()
+                            .pt(u(16.))
+                            .max_w(u(340.))
+                            .text_center()
+                            .text_size(u(11.))
+                            .line_height(u(15.))
+                            .text_color(color::text3())
+                            .child(tr("Die Anmeldung läuft direkt über Apple. Dein Passwort sieht und speichert diese App nie.")),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .absolute()
+                    .bottom(u(28.))
+                    .left_0()
+                    .right_0()
+                    .justify_center()
+                    .gap(u(10.))
+                    .text_size(u(12.))
+                    .text_color(color::text2())
+                    .child(tr("Sprache"))
+                    .child(crate::dialogs::language_button(self.player.clone(), language)),
+            )
+            .child(caption_buttons(window))
+            .into_any_element()
     }
 }
 
@@ -981,23 +1189,41 @@ impl Focusable for AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A new interface language: Apple's texts and our own strings follow.
+        if self.lang != crate::i18n::lang() {
+            self.lang = crate::i18n::lang();
+            self.library.update(cx, |l, cx| l.set_language(cx));
+            self.search.update(cx, |s, cx| s.set_placeholder(tr("Suchen"), window, cx));
+            let on = self.player.read(cx).settings.taskbar_controls;
+            crate::shell::taskbar_menu(on, cx);
+        }
         let zoom = self.player.read(cx).settings.zoom;
         // The UI zoom: every design size is in rems.
         window.set_rem_size(px(16. * zoom));
         images::set_scale(window.scale_factor() * zoom, cx);
         self.images.update(cx, |i, _| i.next_frame());
+        // Signed out: only the sign-in page, no sidebar or player.
+        if self.player.read(cx).authorized == Some(false) {
+            return image_cache(self.images.clone()).size_full().font_family(crate::ui::FONT).text_color(color::text()).child(self.login(window, cx));
+        }
         let tint = self.tint(cx);
         let panel = self.panels.read(cx).open;
-        let content = if self.player.read(cx).authorized == Some(false) {
-            self.login(cx).into_any_element()
-        } else {
-            self.page(tint, window, cx)
-        };
+        let content = self.page(tint, window, cx);
         let animate = self.player.read(cx).settings.animations;
         let panel_w = self.player.read(cx).settings.panel_width;
-        let side = panel.or(self.closing).map(|p| self.panel(p, panel.is_none(), self.panel_anim, animate, cx));
+        let side = panel.or(self.closing).map(|p| self.panel(p, panel.is_none(), self.panel_anim, animate, window, cx));
         let video = self.video_view(cx);
+        let pill_wash = self.player.read(cx).current().and_then(|t| t.artwork.clone()).and_then(|a| images::wash(&a, cx));
         let toolbar = self.toolbar(panel.is_some(), cx);
+        // Content scrolling under the toolbar fades out behind it (macOS's scroll edge), so the
+        // back button never sits on top of rows. Artist heroes run up to the edge instead.
+        let fade = (!matches!(self.route, Route::Artist(_))).then(|| {
+            div().absolute().top_0().left_0().right_0().h(u(crate::pages::TOP)).bg(linear_gradient(
+                180.,
+                linear_color_stop(tint.main.opacity(0.97), 0.35),
+                linear_color_stop(tint.main.opacity(0.), 1.),
+            ))
+        });
         // New pages fade in instead of popping.
         let content = div().size_full().child(content);
         let content = if animate {
@@ -1041,13 +1267,14 @@ impl Render for AppView {
                     .bg(tint.main)
                     .flex()
                     // The toolbar belongs to the page column, so it never covers the side panel.
-                    .child(div().relative().flex_1().min_w_0().h_full().child(content).child(toolbar).children(video))
+                    .child(div().relative().flex_1().min_w_0().h_full().child(content).children(fade).child(toolbar).children(video))
                     .children(side)
                     .child(caption_buttons(window))
                     .child(
                         h_flex().absolute().bottom(u(14.)).left_0().right(u(if panel.is_some() { panel_w } else { 0. })).justify_center().child(
                             div()
                                 .id("pill")
+                                .relative()
                                 .w(u(800.))
                                 .max_w(relative(0.94))
                                 .h(u(58.))
@@ -1059,6 +1286,8 @@ impl Render for AppView {
                                 // The pill swallows clicks: nothing underneath reacts to them.
                                 .occlude()
                                 .on_click(|_, _, _| {})
+                                // Frosted with the song's colors (GPUI can't blur the page under it).
+                                .when_some(pill_wash, |d, w| d.child(img(ImageSource::Render(w)).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Fill).opacity(0.22)))
                                 .child(self.bar.clone()),
                         ),
                     ),

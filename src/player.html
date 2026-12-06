@@ -95,6 +95,11 @@ const guard = (name, f) => async (...args) => {
 };
 
 window.amr = {
+  // Signing out: stop, then drop MusicKit's stored login (Rust also wipes the profile's cookies).
+  logout: guard('logout', async () => {
+    try { music.stop(); } catch (_) {}
+    await music.unauthorize();
+  }),
   authorize: guard('authorize', async () => {
     const token = await music.authorize();
     send('authorized', { userToken: token, storefront: music.storefrontId });

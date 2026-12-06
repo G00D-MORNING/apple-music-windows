@@ -74,6 +74,13 @@ impl Engine {
         }
     }
 
+    /// Signing out: cookies and storage of the web profile go, so the next sign-in starts clean.
+    pub fn clear_data(&self) {
+        if let Err(err) = self.webview.clear_all_browsing_data() {
+            eprintln!("engine: clear data: {err}");
+        }
+    }
+
     /// Calls `window.amr.<method>(...args)` in the page.
     pub fn call(&self, method: &str, args: &[serde_json::Value]) {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();

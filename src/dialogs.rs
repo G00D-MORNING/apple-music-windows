@@ -89,7 +89,7 @@ pub fn text(title: String, subtitle: String, body: String, window: &mut Window, 
                 .gap_1()
                 .child(div().font_family(crate::ui::DISPLAY_FONT).text_size(u(22.)).font_weight(FontWeight::BOLD).child(title.clone()))
                 .child(div().text_size(u(12.)).text_color(color::text2()).child(subtitle.clone()))
-                .child(div().id("dialog-text").pt_3().max_h(u(420.)).overflow_y_scroll().text_size(u(13.)).line_height(u(19.)).child(body.clone())),
+                .child(div().id("dialog-text").pt_3().max_h(u(420.)).overflow_y_scroll().text_size(u(13.)).line_height(u(19.)).child(crate::ui::rich(&body, false))),
         )
     });
 }
@@ -143,7 +143,34 @@ pub fn artist_info(a: crate::library::ArtistPage, window: &mut Window, cx: &mut 
 }
 
 /// Languages the interface can show.
-pub const LANGUAGES: &[(&str, &str)] = &[("de", "Deutsch"), ("en", "English"), ("es", "Español"), ("fr", "Français"), ("zh", "中文")];
+pub const LANGUAGES: &[(&str, &str)] = &[("system", "System"), ("de", "Deutsch"), ("en", "English"), ("es", "Español"), ("fr", "Français"), ("zh", "中文")];
+
+/// How a language setting is shown: "System (Deutsch)", "English".
+pub fn language_name(code: &str) -> String {
+    let name = |c: &str| LANGUAGES.iter().find(|l| l.0 == c).map_or("English", |l| l.1);
+    if code == "system" { format!("{} ({})", tr("System"), name(crate::i18n::system())) } else { name(code).to_string() }
+}
+
+/// Language picker (settings and sign-in screen); a pick applies at once.
+pub fn language_button(player: Entity<Player>, current: String) -> AnyElement {
+    use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+    Button::new("language").outline().label(language_name(&current)).dropdown_menu(move |mut menu, _, _| {
+        for (code, _) in LANGUAGES {
+            let player = player.clone();
+            menu = menu.item(PopupMenuItem::new(language_name(code)).checked(current == *code).on_click(move |_, _, cx| {
+                crate::i18n::set_language(code);
+                player.update(cx, |p, cx| {
+                    p.settings.language = code.to_string();
+                    p.settings.save();
+                    cx.notify();
+                });
+                cx.refresh_windows();
+            }));
+        }
+        menu
+    })
+    .into_any_element()
+}
 
 /// Settings: language, size, animations, audio, shortcuts.
 pub fn settings(player: Entity<Player>, window: &mut Window, cx: &mut App) {
@@ -189,20 +216,7 @@ impl Render for SettingsView {
                 let _ = this.update(cx, |v, cx| v.change(cx, |s| f(s, on)));
             }
         };
-        let language = {
-            let this = this.clone();
-            let current = s.language.clone();
-            Button::new("language").outline().label(LANGUAGES.iter().find(|l| l.0 == current).map_or("Deutsch", |l| l.1)).dropdown_menu(move |mut menu, _, _| {
-                for (code, name) in LANGUAGES {
-                    let this = this.clone();
-                    menu = menu.item(PopupMenuItem::new(*name).checked(current == *code).on_click(move |_, _, cx| {
-                        crate::i18n::set_language(code);
-                        let _ = this.update(cx, |v, cx| v.change(cx, |s| s.language = code.to_string()));
-                    }));
-                }
-                menu
-            })
-        };
+        let language = language_button(self.player.clone(), s.language.clone());
         let zoom = {
             let this = this.clone();
             let current = s.zoom;
@@ -271,10 +285,33 @@ impl Render for SettingsView {
                 div().id("settings-scroll").max_h(u(560.)).overflow_y_scroll().child(
                     v_flex()
                         .child(section(tr("Allgemein")))
-                        .child(row(tr("Sprache"), language.into_any_element()))
+                        .child(row(tr("Sprache"), language))
                         .child(row(tr("Darstellungsgröße"), zoom.into_any_element()))
                         .child(row(tr("Animationen"), Switch::new("animations").checked(s.animations).on_click(set(|s, on| s.animations = on)).into_any_element()))
                         .child(row(tr("Animierte Cover"), Switch::new("motion").checked(s.motion).on_click(set(|s, on| s.motion = on)).into_any_element()))
+                        .child(section("Windows"))
+                        .child(row(
+                            tr("Steuerung im Taskleistenmenü"),
+                            Switch::new("taskbar").checked(s.taskbar_controls).on_click({
+                                let this = this.clone();
+                                move |on: &bool, _, cx| {
+                                    let on = *on;
+                                    crate::shell::taskbar_menu(on, cx);
+                                    let _ = this.update(cx, |v, cx| v.change(cx, |s| s.taskbar_controls = on));
+                                }
+                            }).into_any_element(),
+                        ))
+                        .child(row(
+                            tr("Beim Schließen im Hintergrund weiterspielen"),
+                            Switch::new("background").checked(s.close_to_background).on_click({
+                                let this = this.clone();
+                                move |on: &bool, _, cx| {
+                                    let on = *on;
+                                    crate::shell::set_close_to_background(on);
+                                    let _ = this.update(cx, |v, cx| v.change(cx, |s| s.close_to_background = on));
+                                }
+                            }).into_any_element(),
+                        ))
                         .child(section(tr("Wiedergabe")))
                         .child(row(
                             tr("Hohe Audioqualität (256 kbit/s)"),

@@ -14,12 +14,14 @@ use crate::{
 
 impl AppView {
     /// The panel slides in and out (`closing`), and its left edge can be dragged to resize it.
-    pub(crate) fn panel(&mut self, panel: Panel, closing: bool, anim: usize, animate: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn panel(&mut self, panel: Panel, closing: bool, anim: usize, animate: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match panel {
-            Panel::Lyrics => self.lyrics(cx),
+            Panel::Lyrics => self.lyrics(animate, window, cx),
             Panel::Queue => self.queue(cx),
         };
         let w = self.player.read(cx).settings.panel_width;
+        // Frosted glass tinted by the song, like the web player's translucent panel.
+        let wash = self.player.read(cx).current().and_then(|t| t.artwork.clone()).and_then(|a| images::wash(&a, cx));
         let edge = div()
             .id("panel-edge")
             .absolute()
@@ -42,6 +44,7 @@ impl AppView {
             .bg(white().opacity(0.04))
             .border_l_1()
             .border_color(color::stroke())
+            .when_some(wash, |d, w| d.child(img(ImageSource::Render(w)).absolute().inset_0().size_full().object_fit(ObjectFit::Fill).opacity(0.17)))
             // Fixed width inside, so the content slides instead of squeezing.
             .child(v_flex().w(u(w)).h_full().pt(u(46.)).child(body))
             .child(edge);
@@ -54,7 +57,7 @@ impl AppView {
         .into_any_element()
     }
 
-    fn lyrics(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn lyrics(&mut self, animate: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let player = self.player.read(cx);
         let time = player.time;
         let Some(id) = player.current().filter(|t| t.lyrics).and_then(|t| t.catalog_id.clone()) else {
@@ -69,8 +72,13 @@ impl AppView {
         };
         // Current line: the last one that has started (a small lead feels in sync, like Apple's).
         let current = lines.iter().rposition(|l| l.start <= time + 0.25);
-        if let Some(c) = current {
-            self.lyrics_scroll.scroll_to_item(c.saturating_sub(2));
+        // A new line glides up into place; between lines the list can be scrolled by hand.
+        if current != self.lyrics_line {
+            self.lyrics_line = current;
+            self.lyrics_follow = true;
+        }
+        if self.lyrics_follow {
+            self.follow_lyrics(current.unwrap_or(0), animate, window);
         }
         let player = self.player.clone();
         v_flex()
@@ -79,7 +87,8 @@ impl AppView {
             .overflow_y_scroll()
             .track_scroll(&self.lyrics_scroll)
             .px_6()
-            .pb(u(140.))
+            // Room to keep even the last lines up at the current line's spot.
+            .pb(u(560.))
             .gap_4()
             .children(lines.into_iter().enumerate().map(|(i, line)| {
                 let active = Some(i) == current;
@@ -99,6 +108,27 @@ impl AppView {
                     .on_click(move |_, _, cx| player.update(cx, |p, cx| p.seek(line.start, cx)))
             }))
             .into_any_element()
+    }
+
+    /// One step of scrolling the current line to a fifth down the panel (Apple's spot for it).
+    fn follow_lyrics(&mut self, line: usize, animate: bool, window: &mut Window) {
+        let s = &self.lyrics_scroll;
+        // Line positions are known after the first layout; until then try again next frame.
+        let Some(item) = s.bounds_for_item(line) else {
+            window.request_animation_frame();
+            return;
+        };
+        let view = s.bounds();
+        let target = (view.top() + view.size.height * 0.2 - item.top()).clamp(-s.max_offset().y, px(0.));
+        let y = s.offset().y;
+        let next = if animate { y + (target - y) * 0.16 } else { target };
+        if (target - next).abs() < px(0.5) {
+            s.set_offset(point(px(0.), target));
+            self.lyrics_follow = false;
+        } else {
+            s.set_offset(point(px(0.), next));
+            window.request_animation_frame();
+        }
     }
 
     fn queue(&mut self, cx: &mut Context<Self>) -> AnyElement {

@@ -169,6 +169,14 @@ impl Player {
         };
         self.live = None;
         self.index = Some(ix);
+        // Songs started from a card know no album yet; MusicKit does.
+        let t = &mut self.queue[ix];
+        if t.album.is_empty() {
+            t.album = e["album"].as_str().unwrap_or_default().into();
+        }
+        if t.artwork.is_none() {
+            t.artwork = e["artwork"].as_str().map(Into::into);
+        }
         self.top_up();
     }
 
@@ -452,6 +460,24 @@ impl Player {
 
     pub fn authorize(&self) {
         self.call("authorize", &[]);
+    }
+
+    /// Sign out of the Apple Account: playback stops, the stored login and cookies go.
+    pub fn logout(&mut self, cx: &mut Context<Self>) {
+        self.call("logout", &[]);
+        if let Some(engine) = &self.engine {
+            engine.clear_data();
+        }
+        self.queue.clear();
+        self.unshuffled = None;
+        self.index = None;
+        self.window = (0, 0);
+        self.live = None;
+        self.station = None;
+        self.state = "none".into();
+        self.time = 0.0;
+        self.authorized = Some(false);
+        cx.notify();
     }
 
     fn call(&self, method: &str, args: &[Value]) {

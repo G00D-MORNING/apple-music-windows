@@ -68,6 +68,8 @@ const SYMBOLS: &[(&str, u32)] = &[
     ("pin.slash", 0x1003a8),
     ("tv.fill", 0x1004b6),
     ("rectangle.stack.badge.plus", 0x1003f1),
+    // The Apple logo in SF Pro.
+    ("apple.logo", 0xf8ff),
 ];
 
 pub const SYMBOL_FONT: &str = "SF Pro Text";
@@ -117,6 +119,7 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         match path {
             "amr/wordmark.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/wordmark.svg")))),
+            "amr/app-icon.png" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/app-icon.png")))),
             _ => gpui_kit::assets::Assets.load(path),
         }
     }

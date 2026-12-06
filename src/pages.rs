@@ -38,6 +38,13 @@ pub struct Ctx {
     pub playlist: Option<String>,
     pub sort: (SortKey, bool),
     pub grid: Grid,
+    /// Card under the pointer, the one it just left (shrinking back), a counter restarting
+    /// their animations, the hovered card's animated cover, and whether to animate at all.
+    pub hover: Option<SharedString>,
+    pub hover_prev: Option<SharedString>,
+    pub hover_gen: usize,
+    pub hover_motion: Option<AnyView>,
+    pub animate: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -109,6 +116,7 @@ impl AppView {
             playlist: None,
             sort: self.sort,
             grid: self.grid(window, cx),
+            ..self.ctx_simple(cx)
         }
     }
 
@@ -129,7 +137,7 @@ impl AppView {
         let lib = self.library.read(cx);
         let page = |key: &str| lib.page(key);
         match self.route.clone() {
-            Route::Collection(id) => self.collection(&id, window, cx),
+            Route::Collection(id) => self.collection(&id, tint, window, cx),
             Route::Artist(id) => match page(&format!("artist:{id}")).as_deref() {
                 Some(Page::Artist(a)) => self.artist(a.clone(), &id, tint, window, cx),
                 _ => self.pending("", &format!("artist:{id}"), cx),
@@ -184,7 +192,7 @@ impl AppView {
 
     // ── Playlist / album ───────────────────────────────────────────────────────────────────
 
-    fn collection(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn collection(&mut self, id: &str, tint: Tint, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(mut item) = self.library.read(cx).find(id).cloned() else { return loading("") };
         if item.subtitle.is_empty() && item.library && item.kind == Kind::Playlist {
             // Your own playlists are "by" you, like on the web.
@@ -199,7 +207,7 @@ impl AppView {
         let in_library = item.library || self.library.read(cx).in_library(&item.id);
         let px = 270. * self.player.read(cx).settings.zoom * window.scale_factor();
         let motion = self.motion_view(item.motion.clone(), px, false, 8., cx);
-        let header = Header { art: item.artwork.as_deref().and_then(|a| images::image(a, 270, cx)), item: item.clone(), tracks: tracks.clone(), in_library, motion };
+        let header = Header { art: item.artwork.as_deref().and_then(|a| images::image(a, 270, cx)), item: item.clone(), tracks: tracks.clone(), in_library, motion, bg: tint.main };
         let mode = if item.kind == Kind::Album { RowMode::Album } else { RowMode::Playlist };
         let now = self.now.0.clone();
         let failed = self.library.read(cx).failed(id);
@@ -316,7 +324,19 @@ impl AppView {
 
     /// Ctx where the grid doesn't matter (needs no window).
     pub(crate) fn ctx_simple(&self, cx: &mut Context<Self>) -> Ctx {
-        Ctx { player: self.player.clone(), library: self.library.clone(), app: cx.entity().downgrade(), playlist: None, sort: self.sort, grid: Grid::new(800.) }
+        Ctx {
+            player: self.player.clone(),
+            library: self.library.clone(),
+            app: cx.entity().downgrade(),
+            playlist: None,
+            sort: self.sort,
+            grid: Grid::new(800.),
+            hover: self.hover.clone(),
+            hover_prev: self.hover_prev.clone(),
+            hover_gen: self.hover_gen,
+            hover_motion: self.hover_motion.clone().map(Into::into),
+            animate: self.player.read(cx).settings.animations,
+        }
     }
 
     fn videos_empty(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -829,6 +849,8 @@ struct Header {
     in_library: bool,
     /// Animated cover drawn over the static one once it has frames.
     motion: Option<AnyView>,
+    /// Page color, for the fade under "MEHR".
+    bg: Hsla,
 }
 
 impl Header {
@@ -869,23 +891,44 @@ impl Header {
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .h(u(270.))
+                            // Grows instead of letting long texts run over the title.
+                            .min_h(u(270.))
                             .justify_end()
-                            .child(div().font_family(DISPLAY_FONT).text_size(u(26.)).line_height(u(31.)).font_weight(FontWeight::BOLD).line_clamp(2).child(item.name.clone()))
-                            .child(div().text_size(u(26.)).line_height(u(31.)).text_color(color::text()).truncate().child(subtitle))
-                            .when(!meta.is_empty(), |d| d.child(div().pt(u(2.)).text_size(u(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text2()).child(meta)))
+                            .child(
+                                h_flex()
+                                    .flex_none()
+                                    .items_start()
+                                    .gap(u(8.))
+                                    .child(div().min_w_0().font_family(DISPLAY_FONT).text_size(u(26.)).line_height(u(31.)).font_weight(FontWeight::BOLD).line_clamp(2).child(item.name.clone()))
+                                    .when(item.explicit, |d| d.child(explicit().mt(u(7.)).size(u(18.)).rounded(u(3.)).text_size(u(12.)).line_height(u(18.)))),
+                            )
+                            .child(div().flex_none().text_size(u(26.)).line_height(u(31.)).text_color(color::text()).truncate().child(subtitle))
+                            .when(!meta.is_empty(), |d| d.child(div().flex_none().pt(u(4.)).text_size(u(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text2()).child(meta)))
                             .when(!item.description.is_empty(), |d| {
-                                let long = item.description.chars().count() > 160;
+                                // More than three lines' worth, or more paragraphs: "MEHR" opens all of it.
+                                let long = item.description.chars().count() > 230 || item.description.trim().contains('\n');
+                                let bg = self.bg;
                                 d.child(
-                                    v_flex()
-                                        .pt(u(18.))
+                                    div()
+                                        .relative()
+                                        .flex_none()
+                                        .mt(u(18.))
                                         .max_w(u(560.))
-                                        .child(div().text_size(u(12.)).line_height(u(17.)).text_color(color::text2()).line_clamp(3).child(item.description.clone()))
+                                        .text_size(u(12.))
+                                        .line_height(u(17.))
+                                        .text_color(color::text2())
+                                        .line_clamp(3)
+                                        .child(crate::ui::rich(&item.description, true))
                                         .when(long, |d| {
                                             d.child(
                                                 div()
                                                     .id("more-text")
-                                                    .pt(u(2.))
+                                                    .absolute()
+                                                    .right_0()
+                                                    .bottom_0()
+                                                    .pl(u(36.))
+                                                    // The text fades out under the link, like the web player's.
+                                                    .bg(linear_gradient(90., linear_color_stop(bg.opacity(0.), 0.), linear_color_stop(bg, 0.5)))
                                                     .text_size(u(11.))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(color::text())

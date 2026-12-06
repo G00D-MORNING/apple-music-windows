@@ -52,11 +52,15 @@ pub struct Settings {
     pub animations: bool,
     /// Animated covers and artist heroes.
     pub motion: bool,
-    /// UI language code ("de", "en", "es", "fr", "zh").
+    /// UI language code ("system", "de", "en", "es", "fr", "zh").
     pub language: String,
     /// 256 kbit/s instead of 64.
     pub high_quality: bool,
     pub panel_width: f32,
+    /// Play/pause, next and previous in the taskbar icon's menu.
+    pub taskbar_controls: bool,
+    /// Closing the window keeps the app (and the music) running in the notification area.
+    pub close_to_background: bool,
     /// Changed shortcuts: action name -> keystroke ("ctrl-right").
     pub keys: Vec<(String, String)>,
 }
@@ -72,9 +76,11 @@ impl Default for Settings {
             zoom: 0.8,
             animations: true,
             motion: true,
-            language: "de".into(),
+            language: "system".into(),
             high_quality: true,
             panel_width: 330.,
+            taskbar_controls: true,
+            close_to_background: false,
             keys: Vec::new(),
         }
     }

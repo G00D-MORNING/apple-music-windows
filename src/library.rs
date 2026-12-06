@@ -124,6 +124,8 @@ pub struct Library {
     starred: HashSet<String>,
     /// Catalog items added to the library this session (their "+" turns into a check).
     added: HashSet<String>,
+    /// Languages the storefront has Apple's texts in ("de-DE", "en-GB").
+    languages: Vec<String>,
 }
 
 impl Library {
@@ -142,6 +144,23 @@ impl Library {
             fresh: HashSet::new(),
             starred: HashSet::new(),
             added: HashSet::new(),
+            languages: Vec::new(),
+        }
+    }
+
+    /// Apple's texts (shelf titles, notes, genres) follow the app language where the storefront
+    /// has it; the open pages are fetched again in it.
+    pub fn set_language(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.as_mut() else { return };
+        let lang = content_language(&self.languages, crate::i18n::code());
+        if api.lang == lang {
+            return;
+        }
+        api.lang = lang;
+        self.fresh.clear();
+        let keys: Vec<String> = self.pages.keys().filter(|k| !k.contains("search:") && !k.starts_with("lyrics:")).cloned().collect();
+        for key in keys {
+            self.load(&key, cx);
         }
     }
 
@@ -356,8 +375,26 @@ impl Library {
         }
     }
 
-    pub fn connect(&mut self, api: Api, cx: &mut Context<Self>) {
+    pub fn connect(&mut self, mut api: Api, cx: &mut Context<Self>) {
+        let lang_key = format!("languages-{}", api.storefront);
+        self.languages = cache_read(&lang_key).unwrap_or_default();
+        api.lang = content_language(&self.languages, crate::i18n::code());
         self.api = Some(api.clone());
+        // Which languages the storefront offers (cached, so later starts know at once).
+        let sf = api.clone();
+        cx.spawn(async move |this, cx| {
+            let Ok(v) = sf.get(&format!("/v1/storefronts/{}", sf.storefront)).await else { return };
+            let tags: Vec<String> = v["data"][0]["attributes"]["supportedLanguageTags"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|t| t.as_str().map(String::from)).collect())
+                .unwrap_or_default();
+            cache_write(&lang_key, &tags);
+            let _ = this.update(cx, |this, cx| {
+                this.languages = tags;
+                this.set_language(cx);
+            });
+        })
+        .detach();
         // Pages opened before the login finished, plus every sidebar page, so no click waits.
         let mut keys: Vec<String> = self.pages.keys().cloned().collect();
         // Sidebar pages never fetched before, so their first click doesn't wait (later starts
@@ -563,6 +600,28 @@ impl Library {
                 *list = Arc::new(list.iter().filter(|t| t.id != id).cloned().collect());
             }
         }
+        // Gone from the library pages and searches at once, not only after the next visit
+        // (Apple's library API lags behind for a while, so no re-fetch).
+        for (key, page) in self.pages.iter_mut() {
+            let hit = match &**page {
+                Page::Tracks(list) => list.iter().any(|t| t.id == id),
+                Page::Shelves(shelves) => shelves.iter().any(|s| s.tracks.iter().any(|t| t.id == id)),
+                _ => false,
+            };
+            if !hit {
+                continue;
+            }
+            let mut p = (**page).clone();
+            match &mut p {
+                Page::Tracks(list) => list.retain(|t| t.id != id),
+                Page::Shelves(shelves) => shelves.iter_mut().for_each(|s| s.tracks.retain(|t| t.id != id)),
+                _ => {}
+            }
+            if !key.contains("search:") {
+                cache_write(&format!("page2-{key}"), &p);
+            }
+            *page = Arc::new(p);
+        }
         cx.notify();
         let path = format!("/v1/me/library/songs/{id}");
         self.write("delete song", cx, async move |api| api.delete(&path).await, |_, _| {});
@@ -709,10 +768,16 @@ impl Library {
     }
 }
 
+/// The storefront's tag for an app language ("en" -> "en-GB" in Germany), or "" for its default.
+/// Apple quietly falls back to the default for tags a storefront lacks, even "en-US" in Germany.
+fn content_language(tags: &[String], app: &str) -> String {
+    tags.iter().find(|t| t.split('-').next() == Some(app)).cloned().unwrap_or_default()
+}
+
 // ── Fetching pages ─────────────────────────────────────────────────────────────────────────
 
 /// Query for Apple's editorial pages: wide/tall artwork and short notes for the hero cards.
-const EDITORIAL: &str = "platform=web&tabs=subscriber&extend=editorialArtwork,plainEditorialNotes";
+const EDITORIAL: &str = "platform=web&tabs=subscriber&extend=editorialArtwork,editorialVideo,plainEditorialNotes";
 
 async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
     let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
@@ -893,7 +958,7 @@ async fn search(api: &Api, term: &str, library: bool) -> Result<Page> {
 }
 
 async fn recommendations(api: &Api) -> Result<Vec<Shelf>> {
-    let v = api.get("/v1/me/recommendations?limit=20&extend=editorialArtwork,plainEditorialNotes").await?;
+    let v = api.get("/v1/me/recommendations?limit=20&extend=editorialArtwork,editorialVideo,plainEditorialNotes").await?;
     Ok(non_empty(
         data(&v)
             .iter()
@@ -1045,5 +1110,13 @@ mod tests {
         assert_eq!((lines[0].start, lines[0].end, lines[0].text.as_str()), (12.5, 62.25, "Hello world"));
         assert_eq!((lines[1].start, lines[1].text.as_str()), (63.0, "it's me"));
         assert_eq!(urlencode("ä b&"), "%C3%A4+b%26");
+    }
+
+    #[test]
+    fn picks_content_language() {
+        let tags = vec!["de-DE".to_string(), "en-GB".to_string()];
+        assert_eq!(content_language(&tags, "en"), "en-GB");
+        assert_eq!(content_language(&tags, "de"), "de-DE");
+        assert_eq!(content_language(&tags, "es"), "");
     }
 }

@@ -122,11 +122,11 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
                         let blank;
                         let item = if shown.contains(&j) { item } else { blank = Item { artwork: None, tall: None, wide: None, ..item.clone() }; &blank };
                         match style {
-                        ShelfStyle::Tall => tall_card(j, item, w, ctx, cx),
+                        ShelfStyle::Tall => tall_card(&format!("tall-{i}-{j}"), item, w, ctx, cx),
                         ShelfStyle::Feature => feature_card(j, item, w, ctx, cx),
                         ShelfStyle::Wide => wide_card(j, item, w, ctx, cx),
-                        ShelfStyle::Live => cover_card(&format!("live-{j}"), item, w, 16., false, ctx, cx),
-                        _ => cover_card(&format!("card-{j}"), item, w, 6., true, ctx, cx),
+                        ShelfStyle::Live => cover_card(&format!("live-{i}-{j}"), item, w, 16., false, ctx, cx),
+                        _ => cover_card(&format!("card-{i}-{j}"), item, w, 6., true, ctx, cx),
                         }
                     })
                     .collect()
@@ -188,6 +188,9 @@ fn scroller(key: SharedString, state: RowState, arrow_center: f32, children: Vec
                 .id(key)
                 .items_start()
                 .px(u(GUTTER))
+                // Room above and below for a hovered card to grow into without being clipped.
+                .py(u(8.))
+                .my(u(-8.))
                 .gap(u(crate::ui::GAP))
                 .overflow_x_scroll()
                 // A vertical wheel must scroll the page, not this row.
@@ -261,17 +264,50 @@ fn menu_for(item: &Item, ctx: &Ctx) -> impl Fn(PopupMenu, &mut Window, &mut Cont
     move |menu, window, cx| card_menu(menu, &item, &ctx, window, cx)
 }
 
+/// `el` (`w`×`h`) scaled by `1 + 4% · t` around its center. GPUI has no transforms: it grows
+/// in size, and negative margins keep the layout around it in place.
+fn grown<E: Styled>(el: E, w: f32, h: f32, t: f32) -> E {
+    let (dw, dh) = (w * 0.02 * t, h * 0.02 * t);
+    el.w(u(w + 2. * dw)).h(u(h + 2. * dh)).ml(u(-dw)).mr(u(-dw)).mt(u(-dh)).mb(u(-dh))
+}
+
+/// The hovered card grows a little (and the one just left shrinks back), so it's clear what the
+/// pointer is on.
+fn hover_scale<E: Styled + IntoElement + 'static>(el: E, key: &SharedString, w: f32, h: f32, ctx: &Ctx) -> AnyElement {
+    let anim = || Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint());
+    match (ctx.hover.as_ref() == Some(key), ctx.hover_prev.as_ref() == Some(key)) {
+        (true, _) if ctx.animate => el.with_animation(("grow", ctx.hover_gen), anim(), move |e, t| grown(e, w, h, t)).into_any_element(),
+        (true, _) => grown(el, w, h, 1.).into_any_element(),
+        (false, true) if ctx.animate => el.with_animation(("shrink", ctx.hover_gen), anim(), move |e, t| grown(e, w, h, 1. - t)).into_any_element(),
+        _ => el.into_any_element(),
+    }
+}
+
+/// Reports hovering to the app: it scales the card and, after a second on it, starts the
+/// card's animated cover (if Apple has one) at `px` device pixels.
+fn on_hover(key: SharedString, item: &Item, px: f32, radius: f32, ctx: &Ctx) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+    let (app, motion) = (ctx.app.clone(), item.motion.clone());
+    move |hovered, _, cx| {
+        let _ = app.update(cx, |app, cx| app.hover_card(key.clone(), *hovered, motion.clone(), px, radius, cx));
+    }
+}
+
 /// Square cover (round for artists) with title and subtitle under it.
 pub fn cover_card(key: &str, item: &Item, w: f32, radius: f32, captions: bool, ctx: &Ctx, cx: &mut App) -> AnyElement {
     let round = item.kind == Kind::Artist;
     let src = item.artwork.as_deref().and_then(|a| images::image(a, fetch_px(w), cx));
     let r = if round { w / 2. } else { radius };
+    let id = SharedString::from(format!("{key}-{}", item.id));
+    let motion = ctx.hover_motion.clone().filter(|_| ctx.hover.as_ref() == Some(&id));
+    let art = artwork_box(w, w, r, src).when_some(motion, |d, m| d.child(div().absolute().inset_0().child(m)));
+    let px = w * images::scale(cx);
     v_flex()
-        .id(SharedString::from(format!("{key}-{}", item.id)))
+        .id(id.clone())
         .w(u(w))
         .flex_none()
         .cursor_pointer()
-        .child(artwork_box(w, w, r, src).hover(|s| s.opacity(0.85)))
+        .on_hover(on_hover(id.clone(), item, px, r, ctx))
+        .child(hover_scale(art, &id, w, w, ctx))
         .when(captions, |d| d.child(caption(item, round)))
         .on_click(open(item, ctx))
         .context_menu(menu_for(item, ctx))
@@ -279,7 +315,7 @@ pub fn cover_card(key: &str, item: &Item, w: f32, radius: f32, captions: bool, c
 }
 
 /// Home's top picks: 3:4 card, text on the artwork.
-fn tall_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
+fn tall_card(key: &str, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
     let h = (w * 4. / 3.).round();
     let bg: Hsla = item.bg_color.as_deref().and_then(hex).unwrap_or(rgb(0x2a2a2a).into());
     let fw = fetch_px(w);
@@ -287,8 +323,9 @@ fn tall_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyEleme
     let cover = if full.is_none() { item.artwork.as_deref().and_then(|a| images::image(a, fw, cx)) } else { None };
     let fade = if full.is_some() { black() } else { bg };
     let backing = full.is_none();
-    div()
-        .id(SharedString::from(format!("tall-{j}-{}", item.id)))
+    let id = SharedString::from(format!("{key}-{}", item.id));
+    let card = div()
+        .id(id.clone())
         .relative()
         .w(u(w))
         .h(u(h))
@@ -321,9 +358,10 @@ fn tall_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyEleme
                 )
                 .when(!item.subtitle.is_empty(), |d| d.child(div().text_size(u(12.)).opacity(0.82).truncate().child(item.subtitle.clone()))),
         )
+        .on_hover(on_hover(id.clone(), &Item { motion: None, ..Item::default() }, 0., 6., ctx))
         .on_click(open(item, ctx))
-        .context_menu(menu_for(item, ctx))
-        .into_any_element()
+        .context_menu(menu_for(item, ctx));
+    hover_scale(card, &id, w, h, ctx)
 }
 
 /// New/Radio hero card: label, title and curator above a wide banner.

@@ -2,7 +2,11 @@
 //! updates only re-render this bar. The pill background is drawn by the window, which knows the
 //! page color.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -11,6 +15,7 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
 use crate::i18n::{tr};
 use crate::{
+    api::Track,
     images,
     library::Library,
     player::{Player, Repeat},
@@ -50,7 +55,23 @@ pub struct PlayerBar {
     drag: Option<(Knob, f32)>,
     seek_bounds: Rc<Cell<Bounds<Pixels>>>,
     volume_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// "Artist — Album" scrolling sideways: what it shows, when the cycle started, where it
+    /// stopped while hovered, the last offset, and the widths of its box and its text.
+    marquee_key: String,
+    marquee_start: Instant,
+    marquee_frozen: Option<f32>,
+    marquee_at: f32,
+    marquee_box: Rc<Cell<Pixels>>,
+    marquee_text: Rc<Cell<Pixels>>,
+    /// Redraws the pill while the text scrolls.
+    ticker: Option<Task<()>>,
 }
+
+/// Space between the end of the scrolling text and its repeat, its speed (px/s) and the pause
+/// at the start of each pass (s).
+const MARQUEE_GAP: f32 = 40.;
+const MARQUEE_SPEED: f32 = 28.;
+const MARQUEE_PAUSE: f32 = 2.5;
 
 impl PlayerBar {
     pub fn new(
@@ -63,7 +84,22 @@ impl PlayerBar {
         cx.observe(&player, |_, _, cx| cx.notify()).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe(&panels, |_, _, cx| cx.notify()).detach();
-        Self { player, library, app, panels, drag: None, seek_bounds: Default::default(), volume_bounds: Default::default() }
+        Self {
+            player,
+            library,
+            app,
+            panels,
+            drag: None,
+            seek_bounds: Default::default(),
+            volume_bounds: Default::default(),
+            marquee_key: String::new(),
+            marquee_start: Instant::now(),
+            marquee_frozen: None,
+            marquee_at: 0.,
+            marquee_box: Default::default(),
+            marquee_text: Default::default(),
+            ticker: None,
+        }
     }
 
     fn bounds(&self, knob: Knob) -> Bounds<Pixels> {
@@ -234,10 +270,152 @@ impl PlayerBar {
     }
 }
 
+impl PlayerBar {
+    /// Artwork, title with the favourite star, "Artist — Album" and the progress line, on the
+    /// pill itself (no box of its own, like the web player's).
+    #[allow(clippy::too_many_arguments)]
+    fn now_playing(&mut self, t: Track, art: Option<ImageSource>, favourite: bool, live: bool, time: f64, duration: f64, cx: &mut Context<Self>) -> AnyElement {
+        let star = t.catalog_id.is_some().then(|| {
+            let (lib, t) = (self.library.clone(), t.clone());
+            // The star toggles the favourite, like the web player's.
+            div()
+                .id("fav")
+                .flex_none()
+                .cursor_pointer()
+                .text_color(if favourite { color::accent() } else { color::text3() })
+                .hover(|s| s.text_color(color::accent()))
+                .child(icon(if favourite { "star.fill" } else { "star" }, 10.))
+                .on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&t, !favourite, cx)))
+        });
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h(u(44.))
+            .px_2()
+            .gap(u(10.))
+            .child(
+                div()
+                    .size(u(34.))
+                    .flex_none()
+                    .rounded(u(5.))
+                    .overflow_hidden()
+                    .bg(color::hover())
+                    .map(|d| match art {
+                        Some(a) => d.child(crate::ui::art(a, 5.)),
+                        None => d.flex().items_center().justify_center().text_color(color::text3()).child(icon("music.note", 15.)),
+                    }),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .child(self.link("title", 0, t.title.clone(), false, &t).min_w_0().truncate().text_size(u(12.)).font_weight(FontWeight::MEDIUM).text_color(color::text()))
+                            .children(star)
+                            .child(div().flex_1())
+                            .when(!live, |d| d.child(div().flex_none().text_size(u(11.)).text_color(color::text3()).child(format!("{} / {}", fmt_time(time), fmt_time(duration)))))
+                            .when(live, |d| d.child(div().flex_none().text_size(u(10.)).font_weight(FontWeight::SEMIBOLD).text_color(color::accent()).child("LIVE"))),
+                    )
+                    .child(self.subtitle(&t, cx))
+                    .when(!live, |d| d.child(div().mt(u(-5.)).mb(u(-6.)).child(self.slider(Knob::Seek, (time / duration.max(1.0)) as f32, cx)))),
+            )
+            .into_any_element()
+    }
+
+    /// Text that opens the song's album or artist (underlined on hover), like the web player's.
+    fn link(&self, id: &'static str, copy: usize, label: String, artist: bool, t: &Track) -> Stateful<Div> {
+        let (lib, app, t) = (self.library.clone(), self.app.clone(), t.clone());
+        div().id((id, copy)).child(label).when(t.catalog_id.is_some(), move |d| {
+            d.cursor_pointer().hover(|s| s.underline()).on_click(move |_, _, cx| crate::pages::go_to(&lib, &app, &t, artist, cx))
+        })
+    }
+
+    /// "Artist — Album" in full. Too long for the pill, it scrolls right to left in a loop with a
+    /// pause at the start, and stops while the pointer is on it so the links can be clicked.
+    fn subtitle(&mut self, t: &Track, cx: &mut Context<Self>) -> AnyElement {
+        let key = format!("{}|{}|{}", t.id, t.artist, t.album);
+        if key != self.marquee_key {
+            self.marquee_key = key;
+            self.marquee_start = Instant::now();
+            self.marquee_frozen = None;
+        }
+        let (boxed, text_w) = (self.marquee_box.get(), self.marquee_text.get());
+        let overflow = text_w > boxed + px(1.);
+        let offset = if overflow {
+            self.marquee_offset(f32::from(text_w) + MARQUEE_GAP, cx)
+        } else {
+            self.ticker = None;
+            0.
+        };
+        let text = |copy: usize| {
+            h_flex()
+                .flex_none()
+                .whitespace_nowrap()
+                .child(self.link("artist", copy, t.artist.clone(), true, t))
+                .when(!t.album.is_empty(), |d| d.child(div().px(u(4.)).child("—")).child(self.link("album", copy, t.album.clone(), false, t)))
+        };
+        let (box_cell, text_cell) = (self.marquee_box.clone(), self.marquee_text.clone());
+        div()
+            .id("subtitle")
+            .relative()
+            .w_full()
+            .overflow_hidden()
+            .text_size(u(11.))
+            .text_color(color::text2())
+            .on_hover(cx.listener(|bar, hovered: &bool, _, cx| bar.hover_marquee(*hovered, cx)))
+            .child(canvas(move |b, _, _| box_cell.set(b.size.width), |_, _, _, _| {}).absolute().size_full())
+            .child(
+                h_flex()
+                    .ml(px(-offset))
+                    .child(text(0).relative().child(canvas(move |b, _, _| text_cell.set(b.size.width), |_, _, _, _| {}).absolute().size_full()))
+                    .when(overflow, |d| d.child(div().flex_none().w(px(MARQUEE_GAP))).child(text(1))),
+            )
+            .into_any_element()
+    }
+
+    /// Scroll position now (px); keeps a ~30 fps redraw going while it moves.
+    fn marquee_offset(&mut self, distance: f32, cx: &mut Context<Self>) -> f32 {
+        let at = match self.marquee_frozen {
+            Some(at) => at,
+            None => {
+                if self.ticker.is_none() {
+                    // 30 frames a second look smooth at this speed and cost far less than every vsync.
+                    self.ticker = Some(cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor().timer(Duration::from_millis(33)).await;
+                            if this.update(cx, |_, cx| cx.notify()).is_err() {
+                                break;
+                            }
+                        }
+                    }));
+                }
+                let t = self.marquee_start.elapsed().as_secs_f32() % (MARQUEE_PAUSE + distance / MARQUEE_SPEED);
+                (t - MARQUEE_PAUSE).max(0.) * MARQUEE_SPEED
+            }
+        };
+        self.marquee_at = at;
+        at
+    }
+
+    fn hover_marquee(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.marquee_frozen = Some(self.marquee_at);
+            self.ticker = None;
+        } else if let Some(at) = self.marquee_frozen.take() {
+            // Go on from where it stopped.
+            let since = if at > 0. { MARQUEE_PAUSE + at / MARQUEE_SPEED } else { 0. };
+            self.marquee_start = Instant::now().checked_sub(Duration::from_secs_f32(since)).unwrap_or_else(Instant::now);
+        }
+        cx.notify();
+    }
+}
+
 impl Render for PlayerBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let player = self.player.read(cx);
-        let track = player.current().cloned();
+        let track: Option<Track> = player.current().cloned();
         let has = track.is_some();
         // Greyed out for songs without lyrics (Apple's `hasLyrics`).
         let has_lyrics = track.as_ref().is_some_and(|t| t.lyrics && t.catalog_id.is_some());
@@ -250,6 +428,9 @@ impl Render for PlayerBar {
         let art = track.as_ref().and_then(|t| t.artwork.clone()).and_then(|a| images::image(&a, 38, cx));
         let entity = self.player.clone();
         let panels = self.panels.clone();
+        if !has {
+            self.ticker = None;
+        }
 
         let on = |f: fn(&mut Player, &mut Context<Player>)| {
             let entity = entity.clone();
@@ -286,74 +467,11 @@ impl Render for PlayerBar {
                             .on_click(on(Player::cycle_repeat)),
                     ),
             )
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h(u(44.))
-                    .px_2()
-                    .gap_2()
-                    .rounded(u(10.))
-                    .bg(white().opacity(0.06))
-                    .child(
-                        div()
-                            .size(u(34.))
-                            .flex_none()
-                            .rounded(u(5.))
-                            .overflow_hidden()
-                            .bg(color::hover())
-                            .map(|d| match art {
-                                Some(a) => d.child(crate::ui::art(a, 5.)),
-                                None => d.flex().items_center().justify_center().text_color(color::text3()).child(icon("music.note", 15.)),
-                            }),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(
-                                                h_flex()
-                                                    .gap_1()
-                                                    .child(div().truncate().text_size(u(12.)).text_color(color::text()).child(track.as_ref().map(|t| t.title.clone()).unwrap_or_default()))
-                                                    // The star toggles the favourite, like the web player's.
-                                                    .when_some(track.clone().filter(|t| t.catalog_id.is_some()), |d, t| {
-                                                        let lib = self.library.clone();
-                                                        d.child(
-                                                            div()
-                                                                .id("fav")
-                                                                .flex_none()
-                                                                .cursor_pointer()
-                                                                .text_color(if favourite { color::accent() } else { color::text3() })
-                                                                .hover(|s| s.text_color(color::accent()))
-                                                                .child(icon(if favourite { "star.fill" } else { "star" }, 10.))
-                                                                .on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&t, !favourite, cx))),
-                                                        )
-                                                    }),
-                                            )
-                                            .child(
-                                                div().truncate().text_size(u(11.)).text_color(color::text2()).child(
-                                                    track
-                                                        .as_ref()
-                                                        .map(|t| if t.album.is_empty() { t.artist.clone() } else { format!("{} — {}", t.artist, t.album) })
-                                                        .unwrap_or_default(),
-                                                ),
-                                            ),
-                                    )
-                                    .when(has && !live, |d| {
-                                        d.child(div().text_size(u(11.)).text_color(color::text3()).child(format!("{} / {}", fmt_time(time), fmt_time(duration))))
-                                    })
-                                    .when(live, |d| d.child(div().text_size(u(10.)).font_weight(FontWeight::SEMIBOLD).text_color(color::accent()).child("LIVE"))),
-                            )
-                            .when(has && !live, |d| d.child(div().mt(u(-5.)).mb(u(-6.)).child(self.slider(Knob::Seek, (time / duration.max(1.0)) as f32, cx)))),
-                    ),
-            )
+            .child(match track.clone() {
+                // Nothing chosen yet: the Apple logo, like the web player's empty pill.
+                None => h_flex().flex_1().min_w_0().h(u(44.)).justify_center().text_color(color::text3()).child(icon("apple.logo", 20.)).into_any_element(),
+                Some(t) => self.now_playing(t, art, favourite, live, time, duration, cx),
+            })
             .child(
                 h_flex()
                     .gap(u(1.))

@@ -15,6 +15,7 @@ mod player;
 mod player_bar;
 mod settings;
 mod share;
+mod shell;
 mod shelves;
 mod eq;
 mod dialogs;
@@ -99,6 +100,10 @@ fn log_to_file() {
 }
 
 fn main() {
+    // Already running: that copy shows its window (or takes the taskbar menu's command).
+    if shell::hand_over() {
+        return;
+    }
     #[cfg(not(debug_assertions))]
     log_to_file();
     gpui_kit::application().with_assets(icons::Assets).run(|cx| {
@@ -108,6 +113,7 @@ fn main() {
         }
         let settings = settings::Settings::load();
         i18n::set_language(&settings.language);
+        shell::set_close_to_background(settings.close_to_background);
         app::bind_keys(cx, &settings.keys);
         let http = reqwest_client::ReqwestClient::user_agent(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
@@ -128,7 +134,7 @@ fn main() {
             dark_theme(window, cx);
             window.on_window_should_close(cx, |window, _| {
                 save_bounds(window);
-                true
+                shell::on_close()
             });
             cx.new(|cx| app::AppView::new(window, cx))
         });

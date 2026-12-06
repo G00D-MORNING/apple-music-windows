@@ -246,6 +246,79 @@ pub fn menu_item(label: impl Into<SharedString>, symbol: &'static str) -> gpui_k
     })
 }
 
+/// Apple's note markup (`<b>`, `<i>`, `<br>`, entities) as text with bold and italic runs.
+/// `one_paragraph` folds line breaks into spaces, for the three-line previews.
+pub fn rich(markup: &str, one_paragraph: bool) -> StyledText {
+    let (text, runs) = parse_rich(markup, one_paragraph);
+    StyledText::new(text).with_highlights(runs)
+}
+
+fn parse_rich(markup: &str, one_paragraph: bool) -> (String, Vec<(std::ops::Range<usize>, HighlightStyle)>) {
+    let mut out = String::new();
+    let mut runs = Vec::new();
+    let (mut bold, mut italic) = (None, None);
+    let push = |out: &mut String, c: char| {
+        if one_paragraph && c.is_whitespace() {
+            if !out.is_empty() && !out.ends_with(' ') {
+                out.push(' ');
+            }
+        } else {
+            out.push(c);
+        }
+    };
+    let style = |bold: bool| HighlightStyle {
+        font_weight: bold.then_some(FontWeight::BOLD),
+        font_style: (!bold).then_some(FontStyle::Italic),
+        ..Default::default()
+    };
+    let mut rest = markup;
+    while let Some(c) = rest.chars().next() {
+        if c == '<'
+            && let Some(end) = rest.find('>')
+        {
+            match rest[1..end].trim().trim_end_matches('/').trim().to_ascii_lowercase().as_str() {
+                "b" | "strong" => bold = Some(out.len()),
+                "i" | "em" => italic = Some(out.len()),
+                "/b" | "/strong" => runs.extend(bold.take().map(|s| (s..out.len(), style(true)))),
+                "/i" | "/em" => runs.extend(italic.take().map(|s| (s..out.len(), style(false)))),
+                "br" | "p" | "/p" => push(&mut out, '\n'),
+                _ => {}
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if c == '&'
+            && let Some((end, _)) = rest.char_indices().take(8).find(|(_, c)| *c == ';')
+            && let Some(r) = match &rest[1..end] {
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" | "#39" => Some('\''),
+                "nbsp" => Some(' '),
+                _ => None,
+            }
+        {
+            push(&mut out, r);
+            rest = &rest[end + 1..];
+            continue;
+        }
+        push(&mut out, c);
+        rest = &rest[c.len_utf8()..];
+    }
+    // GPUI wants ordered, non-overlapping runs; of nested tags the outer one stays.
+    runs.retain(|(r, _)| !r.is_empty());
+    runs.sort_by_key(|(r, _)| r.start);
+    let mut end = 0;
+    runs.retain(|(r, _)| {
+        let keep = r.start >= end;
+        if keep {
+            end = r.end;
+        }
+        keep
+    });
+    (out, runs)
+}
 
 pub fn h_flex() -> Div {
     div().flex().flex_row().items_center()
@@ -269,5 +342,13 @@ mod tests {
         let g = super::Grid::new(1521.);
         assert_eq!((g.cols, g.item(6)), (6, 236.));
         assert!(hex("f2002e").is_some() && hex("zz").is_none());
+    }
+
+    #[test]
+    fn parses_notes_markup() {
+        let (text, runs) = super::parse_rich("Hi <b>Don</b> &amp; <i>X</i>\n\nY &bogus; <br/>Z", true);
+        assert_eq!(text, "Hi Don & X Y &bogus; Z");
+        assert_eq!(runs.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(), vec![3..6, 9..10]);
+        assert_eq!(super::parse_rich("a<br>b", false).0, "a\nb");
     }
 }

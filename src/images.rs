@@ -33,6 +33,11 @@ pub fn set_scale(scale: f32, cx: &mut App) {
     cx.default_global::<Artwork>().scale = scale;
 }
 
+/// Device pixels per design unit now (display scale × UI zoom).
+pub fn scale(cx: &mut App) -> f32 {
+    cx.default_global::<Artwork>().scale
+}
+
 /// Fills an mzstatic template (`…/{w}x{h}bb.jpg`, sometimes `{c}`/`{f}`).
 pub fn sized_wh(template: &str, w: u32, h: u32) -> String {
     template
@@ -130,6 +135,64 @@ fn dominant(pixels: impl Iterator<Item = [u8; 3]>) -> Option<Hsla> {
     }
     let (w, sum) = buckets.into_values().max_by(|a, b| a.0.total_cmp(&b.0))?;
     Some(Rgba { r: sum[0] / w / 255.0, g: sum[1] / w / 255.0, b: sum[2] / w / 255.0, a: 1.0 }.into())
+}
+
+/// Blurred artwork washes made so far (newest last) and the ones being made.
+#[derive(Default)]
+struct Washes {
+    done: Vec<(String, Arc<RenderImage>)>,
+    pending: HashSet<String>,
+}
+
+impl Global for Washes {}
+
+/// A soft, blurred copy of the artwork: GPUI can't blur what's behind an element, so the pill
+/// and the side panel get their frosted-glass color from the song instead. Made once from a
+/// 32 px download; the last few stay in memory.
+pub fn wash(template: &str, cx: &mut App) -> Option<Arc<RenderImage>> {
+    let url = sized_wh(template, 32, 32);
+    let state = cx.default_global::<Washes>();
+    if let Some((_, image)) = state.done.iter().find(|(u, _)| *u == url) {
+        return Some(image.clone());
+    }
+    if !state.pending.insert(url.clone()) {
+        return None;
+    }
+    let http = cx.http_client();
+    cx.spawn(async move |cx| {
+        let made = match fetch(&http, &url).await {
+            Ok(bytes) => cx.background_executor().spawn(async move { make_wash(&bytes) }).await,
+            Err(err) => Err(err),
+        };
+        cx.update(|cx| {
+            let state = cx.default_global::<Washes>();
+            state.pending.remove(&url);
+            match made {
+                Ok(image) => {
+                    state.done.push((url, Arc::new(image)));
+                    if state.done.len() > 3 {
+                        let (_, old) = state.done.remove(0);
+                        cx.drop_image(old, None);
+                    }
+                }
+                Err(err) => eprintln!("wash {url}: {err:#}"),
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
+    None
+}
+
+/// 32 px artwork -> 192 px blur. Large enough that GPUI's stretching (it samples past the edges
+/// of small images) stays invisible.
+fn make_wash(bytes: &[u8]) -> anyhow::Result<RenderImage> {
+    use image::imageops::{FilterType, blur, resize};
+    let small = image::load_from_memory(bytes)?.to_rgba8();
+    let mut big = blur(&resize(&resize(&small, 12, 12, FilterType::Triangle), 192, 192, FilterType::Triangle), 9.0);
+    // GPUI's RenderImage holds BGRA.
+    big.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    Ok(RenderImage::new(smallvec::smallvec![image::Frame::new(big)]))
 }
 
 /// Decoded images, kept only while they're being drawn: anything not shown for a while is freed

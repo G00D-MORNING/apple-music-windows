@@ -37,6 +37,8 @@ pub struct Api {
     dev_token: String,
     user_token: String,
     pub storefront: String,
+    /// Language of Apple's texts (`l=`), one the storefront offers; empty = its default.
+    pub lang: String,
 }
 
 impl Api {
@@ -45,13 +47,18 @@ impl Api {
     }
 
     pub fn new(http: Arc<dyn HttpClient>, dev_token: String, user_token: String, storefront: String) -> Self {
-        Self { http, dev_token, user_token, storefront }
+        Self { http, dev_token, user_token, storefront, lang: String::new() }
     }
 
     async fn request(&self, method: Method, path: &str, body: Option<Value>) -> Result<Value> {
+        let lang = if self.lang.is_empty() || path.contains("?l=") || path.contains("&l=") {
+            String::new()
+        } else {
+            format!("{}l={}", if path.contains('?') { '&' } else { '?' }, self.lang)
+        };
         let req = Request::builder()
             .method(method.clone())
-            .uri(format!("{HOST}{path}"))
+            .uri(format!("{HOST}{path}{lang}"))
             .header("Authorization", format!("Bearer {}", self.dev_token))
             .header("Music-User-Token", &self.user_token)
             // The web player token only accepts apple.com origins.
@@ -138,6 +145,14 @@ pub fn data(page: &Value) -> Vec<Value> {
 fn cache_path(key: &str) -> PathBuf {
     let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     data_dir().join("cache").join(format!("{safe}.json"))
+}
+
+/// Signing out: everything cached from the account goes; the settings stay.
+pub fn clear_user_cache() {
+    let Ok(dir) = std::fs::read_dir(data_dir().join("cache")) else { return };
+    for entry in dir.flatten().filter(|e| e.file_name() != "settings.json") {
+        let _ = std::fs::remove_file(entry.path());
+    }
 }
 
 pub fn cache_read<T: DeserializeOwned>(key: &str) -> Option<T> {
