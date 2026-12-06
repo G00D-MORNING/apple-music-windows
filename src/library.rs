@@ -13,8 +13,6 @@ use serde_json::{Value, json};
 
 use crate::api::{Api, Item, Kind, Track, cache_read, cache_write, data, items, tracks};
 
-/// Collections refreshed in parallel during the startup sweep.
-const PARALLEL: usize = 4;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Profile {
@@ -220,7 +218,8 @@ impl Library {
     /// Full details of a playlist/album (page color, description, release date, copyright),
     /// which list endpoints leave out. Cached, so the page color is there instantly next time.
     pub fn refresh_item(&mut self, item: &Item, cx: &mut Context<Self>) {
-        let key = format!("item-{}", item.id);
+        // item3: cached with the animated-cover color.
+        let key = format!("item3-{}", item.id);
         if !self.fresh.insert(key.clone()) {
             return;
         }
@@ -239,20 +238,43 @@ impl Library {
         let path = if item.library {
             format!("/v1/me/library/{ty}/{}?include=catalog", item.id)
         } else {
-            api.catalog(&format!("/{ty}/{}?extend=editorialArtwork", item.id))
+            api.catalog(&format!("/{ty}/{}?extend=editorialArtwork,editorialVideo", item.id))
         };
         cx.spawn(async move |this, cx| {
             let Ok(v) = api.get(&path).await else { return };
             let d = &v["data"][0];
             let Some(mut full) = Item::from_api(d) else { return };
-            // Library items: what only the catalog version knows.
-            if let Some(c) = Item::from_api(&d["relationships"]["catalog"]["data"][0]) {
-                full.bg_color = full.bg_color.or(c.bg_color);
-                for (mine, theirs) in [(&mut full.description, c.description), (&mut full.genre, c.genre), (&mut full.date, c.date), (&mut full.copyright, c.copyright)] {
+            // Library items: the catalog version has Apple's page color, curator and notes. A
+            // subscribed playlist names its catalog twin only by id (playParams.globalId).
+            let mut catalog = Item::from_api(&d["relationships"]["catalog"]["data"][0]);
+            // The relationship lacks the animated cover (and its color), so fetch the catalog item.
+            if full.library
+                && let Some(id) = full.catalog_id.clone().filter(|id| !id.starts_with("pl.u-"))
+                && let Ok(c) = api.get(&api.catalog(&format!("/{ty}/{id}?extend=editorialArtwork,editorialVideo"))).await
+                && let Some(c) = Item::from_api(&c["data"][0])
+            {
+                catalog = Some(c);
+            }
+            if let Some(c) = catalog {
+                // The web player uses the catalog color even when the library copy has its own.
+                full.bg_color = c.bg_color.or(full.bg_color);
+                for (mine, theirs) in [
+                    (&mut full.subtitle, c.subtitle),
+                    (&mut full.description, c.description),
+                    (&mut full.genre, c.genre),
+                    (&mut full.date, c.date),
+                    (&mut full.copyright, c.copyright),
+                ] {
                     if mine.is_empty() {
                         *mine = theirs;
                     }
                 }
+            }
+            // Your own playlists: Apple has no color for them, so take the cover's.
+            if full.bg_color.is_none()
+                && let Some(art) = full.artwork.clone()
+            {
+                full.bg_color = crate::images::dominant_hex(api.http(), &art).await;
             }
             cache_write(&key, &full);
             let _ = this.update(cx, |this, cx| {
@@ -334,7 +356,12 @@ impl Library {
         self.api = Some(api.clone());
         // Pages opened before the login finished, plus every sidebar page, so no click waits.
         let mut keys: Vec<String> = self.pages.keys().cloned().collect();
-        keys.extend(["home", "new", "radio", "categories", "lib:albums", "lib:artists", "lib:songs", "lib:videos"].map(String::from));
+        // Sidebar pages never fetched before, so their first click doesn't wait (later starts
+        // show them from disk and refresh them when opened).
+        let first_time = ["home", "new", "radio", "categories", "lib:albums", "lib:artists", "lib:songs", "lib:videos"]
+            .into_iter()
+            .filter(|k| crate::api::cache_read::<serde_json::Value>(&format!("page2-{k}")).is_none());
+        keys.extend(first_time.map(String::from));
         for key in keys {
             self.load(&key, cx);
         }
@@ -350,14 +377,9 @@ impl Library {
                     this.playlists = playlists.clone();
                     cx.notify();
                 })?;
-                // Warm every playlist so the first click on any of them is instant too.
-                for chunk in playlists.chunks(PARALLEL) {
-                    let tasks: Vec<_> = this.update(cx, |this, cx| {
-                        chunk.iter().for_each(|p| this.refresh_item(p, cx));
-                        chunk.iter().filter_map(|p| this.refresh_tracks(p.clone(), cx)).collect()
-                    })?;
-                    futures::future::join_all(tasks).await;
-                }
+                // Page colors and details for the sidebar's playlists (one small request each).
+                // Their songs load when a playlist is opened (shown from disk meanwhile).
+                this.update(cx, |this, cx| playlists.iter().for_each(|p| this.refresh_item(p, cx)))?;
                 Ok(())
             }
             .await;
@@ -488,6 +510,15 @@ impl Library {
     /// Star a song (it lands in Favourite Songs), like the Mac app's "Favorite".
     pub fn favourite(&mut self, song: &Track, on: bool, cx: &mut Context<Self>) {
         let Some(id) = song.catalog_id.clone() else { return };
+        if let Some(fav) = self.favourites().map(|f| f.id.clone()) {
+            let mut list: Vec<Track> = self.tracks.get(&fav).map(|l| l.to_vec()).unwrap_or_default();
+            list.retain(|t| t.play_id() != song.play_id());
+            if on {
+                list.insert(0, song.clone());
+            }
+            self.tracks.insert(fav, Arc::new(list));
+            cx.notify();
+        }
         let path = format!("/v1/me/favorites?ids[songs]={id}");
         self.write(
             "favourite",

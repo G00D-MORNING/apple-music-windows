@@ -6,6 +6,12 @@ use gpui_kit::*;
 
 pub use crate::icons::icon;
 
+/// Design units: the sizes below are web-player CSS pixels, scaled by the UI zoom setting
+/// (GPUI's rem size), like zooming a web page.
+pub fn u(v: f32) -> Rems {
+    rems(v / 16.)
+}
+
 pub const FONT: &str = "SF Pro Text";
 pub const DISPLAY_FONT: &str = "SF Pro Display";
 
@@ -88,12 +94,12 @@ impl Grid {
 pub fn explicit() -> Div {
     div()
         .flex_none()
-        .size(px(11.))
-        .rounded(px(2.))
+        .size(u(11.))
+        .rounded(u(2.))
         .bg(rgb(0xacadb1))
         .text_color(rgb(0x1f1f1f))
-        .text_size(px(8.))
-        .line_height(px(11.))
+        .text_size(u(8.))
+        .line_height(u(11.))
         .font_weight(FontWeight::BOLD)
         .flex()
         .justify_center()
@@ -148,14 +154,14 @@ pub fn caption_buttons(window: &Window) -> impl IntoElement {
     let button = |id: &'static str, glyph: char, area: WindowControlArea, close: bool| {
         div()
             .id(id)
-            .w(px(46.))
-            .h(px(38.))
+            .w(u(46.))
+            .h(u(38.))
             .flex()
             .items_center()
             .justify_center()
             .text_color(color::text())
             .font_family("Segoe Fluent Icons")
-            .text_size(px(10.))
+            .text_size(u(10.))
             .window_control_area(area)
             .when(close, |d| d.hover(|s| s.bg(rgb(0xc42b1c)).text_color(white())))
             .when(!close, |d| d.hover(|s| s.bg(color::hover())))
@@ -179,7 +185,7 @@ pub fn caption_buttons(window: &Window) -> impl IntoElement {
 pub fn round_button(id: impl Into<ElementId>, name: &str, size: f32, icon_size: f32) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(size))
+        .size(u(size))
         .flex_none()
         .rounded_full()
         .flex()
@@ -195,8 +201,51 @@ pub fn round_button(id: impl Into<ElementId>, name: &str, size: f32, icon_size: 
 /// Artwork filling its box. GPUI clips children only rectangularly, so the image itself carries
 /// the corner radius of its frame.
 pub fn art(src: ImageSource, radius: f32) -> Img {
-    img(src).size_full().rounded(px(radius))
+    img(src).size_full().rounded(u(radius))
 }
+
+/// Round button with the web player's translucent fill and hairline rim (header, hero, toolbar).
+pub fn rim_button(id: impl Into<ElementId>, name: &str, size: f32, icon_size: f32) -> Stateful<Div> {
+    round_button(id, name, size, icon_size).bg(white().opacity(0.14)).border_1().border_color(white().opacity(0.1))
+}
+
+/// Apple's activity indicator: eight dots fading round a circle.
+pub fn spinner(size: f32) -> AnyElement {
+    let r = size / 2. - 2.;
+    div()
+        .relative()
+        .size(u(size))
+        .flex_none()
+        .children((0..8usize).map(|i| {
+            let a = i as f32 / 8. * std::f32::consts::TAU;
+            let (x, y) = (size / 2. + r * a.sin() - 1.5, size / 2. - r * a.cos() - 1.5);
+            div()
+                .absolute()
+                .left(u(x))
+                .top(u(y))
+                .size(u(3.))
+                .rounded_full()
+                .bg(white().opacity(0.8))
+                .with_animation(("spin", i), Animation::new(std::time::Duration::from_millis(900)).repeat(), move |d, t| {
+                    d.opacity(1. - (t - i as f32 / 8.).rem_euclid(1.) * 0.85)
+                })
+        }))
+        .into_any_element()
+}
+
+/// Spinner centered in the page.
+pub fn loading() -> AnyElement {
+    div().size_full().flex().items_center().justify_center().child(spinner(22.)).into_any_element()
+}
+
+/// Menu entry with its symbol on the right, like the web player's menus.
+pub fn menu_item(label: impl Into<SharedString>, symbol: &'static str) -> gpui_kit::component::menu::PopupMenuItem {
+    let label = label.into();
+    gpui_kit::component::menu::PopupMenuItem::element(move |_, _| {
+        h_flex().w_full().gap(u(24.)).child(div().flex_1().child(label.clone())).child(icon(symbol, 13.).text_color(color::text2()))
+    })
+}
+
 
 pub fn h_flex() -> Div {
     div().flex().flex_row().items_center()

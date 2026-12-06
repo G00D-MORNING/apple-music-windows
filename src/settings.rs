@@ -1,4 +1,4 @@
-//! Persisted user settings: equalizer, autoplay, volume.
+//! Persisted user settings: equalizer, autoplay, volume, look, language, shortcuts.
 
 use serde::{Deserialize, Serialize};
 
@@ -11,6 +11,12 @@ pub const PRESETS: &[(&str, [f32; 10])] = &[
     ("Flach", [0.0; 10]),
     ("Akustik", [5.0, 5.0, 4.0, 1.0, 1.5, 1.5, 3.5, 4.0, 3.5, 2.0]),
     ("Bass-Booster", [5.5, 4.5, 3.5, 2.5, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Bass-Booster stark", [8.0, 7.0, 5.5, 3.5, 1.5, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Sub-Bass", [9.0, 7.0, 4.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("Bass & Höhen", [6.0, 5.0, 3.0, 0.0, -1.5, -1.5, 0.0, 3.0, 4.5, 5.5]),
+    ("Club", [6.0, 5.5, 4.0, 1.0, 0.0, 0.0, 1.0, 2.0, 3.0, 2.0]),
+    ("Trap / 808", [8.0, 6.5, 3.0, 0.0, -1.0, -0.5, 1.0, 2.0, 2.5, 3.0]),
+    ("Phonk", [7.5, 6.0, 3.0, 0.5, -1.0, 0.0, 1.5, 2.5, 3.0, 2.0]),
     ("Bass-Reduzierer", [-5.5, -4.5, -3.5, -2.5, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0]),
     ("Dance", [3.5, 6.5, 5.0, 0.0, 2.0, 3.5, 5.0, 4.5, 3.5, 0.0]),
     ("Deep", [5.0, 3.5, 1.5, 1.0, 3.0, 2.5, 1.5, -2.0, -3.5, -4.5]),
@@ -41,11 +47,33 @@ pub struct Settings {
     pub eq_preset: String,
     pub autoplay: bool,
     pub volume: f32,
+    /// UI size; 0.8 matches the web player at the browser zoom the user compares with.
+    pub zoom: f32,
+    pub animations: bool,
+    /// UI language code ("de", "en", "es", "fr", "zh").
+    pub language: String,
+    /// 256 kbit/s instead of 64.
+    pub high_quality: bool,
+    pub panel_width: f32,
+    /// Changed shortcuts: action name -> keystroke ("ctrl-right").
+    pub keys: Vec<(String, String)>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { eq_on: false, eq: [0.0; 10], eq_preset: "Flach".into(), autoplay: true, volume: 1.0 }
+        Self {
+            eq_on: false,
+            eq: [0.0; 10],
+            eq_preset: "Flach".into(),
+            autoplay: true,
+            volume: 1.0,
+            zoom: 0.8,
+            animations: true,
+            language: "de".into(),
+            high_quality: true,
+            panel_width: 330.,
+            keys: Vec::new(),
+        }
     }
 }
 

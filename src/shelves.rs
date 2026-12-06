@@ -12,7 +12,7 @@ use crate::{
     images,
     library::{Shelf, ShelfStyle},
     pages::{Ctx, card_menu, track_menu},
-    ui::{GUTTER, art, color, explicit, h_flex, hex, icon, v_flex},
+    ui::{u, GUTTER, art, color, explicit, h_flex, hex, icon, v_flex},
 };
 
 /// Artwork download size: card widths follow the window, downloads come in steps of 80 px.
@@ -28,10 +28,10 @@ pub fn cropped(template: &str) -> String {
 
 pub fn section_title(text: &str) -> Div {
     div()
-        .px(px(GUTTER))
-        .pb(px(10.))
-        .text_size(px(17.))
-        .line_height(px(22.))
+        .px(u(GUTTER))
+        .pb(u(10.))
+        .text_size(u(17.))
+        .line_height(u(22.))
         .font_weight(FontWeight::BOLD)
         .text_color(color::text())
         .child(text.to_string())
@@ -41,25 +41,30 @@ pub fn section_title(text: &str) -> Div {
 pub fn artwork_box(w: f32, h: f32, radius: f32, src: Option<ImageSource>) -> Div {
     div()
         .relative()
-        .w(px(w))
-        .h(px(h))
+        .w(u(w))
+        .h(u(h))
         .flex_none()
-        .rounded(px(radius))
-        .bg(color::hover())
+        .rounded(u(radius))
+        // Gray only while loading: behind a picture it would show as a rim at the round corners.
+        .when(src.is_none(), |d| d.bg(color::hover()))
         .when_some(src, |d, s| d.child(art(s, radius)))
-        .child(div().absolute().inset_0().rounded(px(radius)).border_1().border_color(color::art_border()))
+        .child(div().absolute().inset_0().rounded(u(radius)).border_1().border_color(color::art_border()))
 }
 
 pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let g = ctx.grid;
     let key = SharedString::from(format!("shelf-{i}-{}", s.title));
+    let state = window
+        .use_keyed_state(key.clone(), cx, |_, _| RowState { scroll: ScrollHandle::new(), drag: Rc::default(), moved: Rc::default() })
+        .read(cx)
+        .clone();
     let list_cols = g.cols.saturating_sub(2).max(2);
     let body = match s.style {
         ShelfStyle::Songs => {
             let w = g.item(list_cols);
             let all = Arc::new(s.tracks.clone());
             let cols = song_columns(&all, 4, w, |t| t.artist.clone(), ctx, cx);
-            scroller(key, 110., cols, window, cx)
+            scroller(key, state, 110., cols)
         }
         ShelfStyle::Episodes => {
             let w = g.item(list_cols);
@@ -69,14 +74,14 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
                 .enumerate()
                 .map(|(c, chunk)| {
                     v_flex()
-                        .w(px(w))
+                        .w(u(w))
                         .flex_none()
-                        .gap(px(24.))
+                        .gap(u(24.))
                         .children(chunk.iter().enumerate().map(|(r, item)| episode(c * 2 + r, item, w, ctx, cx)))
                         .into_any_element()
                 })
                 .collect();
-            scroller(key, 108., cols, window, cx)
+            scroller(key, state, 108., cols)
         }
         ShelfStyle::Top => top_grid(&s.items, ctx, cx),
         style => {
@@ -93,22 +98,39 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
                 ShelfStyle::Feature => 60. + w / 1.75,
                 _ => w,
             };
+            // Only cards on screen (and one either side) load artwork; the rest draw empty boxes,
+            // so a page of long rows doesn't decode hundreds of covers.
+            let unit = f32::from(window.rem_size()) / 16.;
+            let first = (-f32::from(state.scroll.offset().x) / unit / (w + crate::ui::GAP)).floor().max(0.) as usize;
+            let shown = first.saturating_sub(1)..=first + n + 1;
             let cards: Vec<AnyElement> = if style == ShelfStyle::Wide && !s.tracks.is_empty() {
-                s.tracks.iter().enumerate().map(|(j, t)| video_card(j, t, w, ctx, cx)).collect()
+                s.tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(j, t)| {
+                        let blank;
+                        let t = if shown.contains(&j) { t } else { blank = Track { artwork: None, ..t.clone() }; &blank };
+                        video_card(j, t, w, ctx, cx)
+                    })
+                    .collect()
             } else {
                 s.items
                     .iter()
                     .enumerate()
-                    .map(|(j, item)| match style {
+                    .map(|(j, item)| {
+                        let blank;
+                        let item = if shown.contains(&j) { item } else { blank = Item { artwork: None, tall: None, wide: None, ..item.clone() }; &blank };
+                        match style {
                         ShelfStyle::Tall => tall_card(j, item, w, ctx, cx),
                         ShelfStyle::Feature => feature_card(j, item, w, ctx, cx),
                         ShelfStyle::Wide => wide_card(j, item, w, ctx, cx),
                         ShelfStyle::Live => cover_card(&format!("live-{j}"), item, w, 16., false, ctx, cx),
                         _ => cover_card(&format!("card-{j}"), item, w, 6., true, ctx, cx),
+                        }
                     })
                     .collect()
             };
-            scroller(key, art_h / 2., cards, window, cx)
+            scroller(key, state, art_h / 2., cards)
         }
     };
     v_flex().flex_none().child(section_title(&s.title)).child(body).into_any_element()
@@ -124,11 +146,7 @@ struct RowState {
 }
 
 /// Horizontal row: arrow buttons on hover, drag with the mouse; the wheel keeps scrolling the page.
-fn scroller(key: SharedString, arrow_center: f32, children: Vec<AnyElement>, window: &mut Window, cx: &mut App) -> AnyElement {
-    let state = window
-        .use_keyed_state(key.clone(), cx, |_, _| RowState { scroll: ScrollHandle::new(), drag: Rc::default(), moved: Rc::default() })
-        .read(cx)
-        .clone();
+fn scroller(key: SharedString, state: RowState, arrow_center: f32, children: Vec<AnyElement>) -> AnyElement {
     let group = SharedString::from(format!("{key}-group"));
     let (offset, max) = (state.scroll.offset().x, state.scroll.max_offset().x);
     let arrow = |id: &'static str, symbol: &'static str, dir: f32| {
@@ -136,8 +154,8 @@ fn scroller(key: SharedString, arrow_center: f32, children: Vec<AnyElement>, win
         div()
             .id(id)
             .absolute()
-            .top(px(arrow_center - 18.))
-            .size(px(36.))
+            .top(u(arrow_center - 18.))
+            .size(u(36.))
             .rounded_full()
             .bg(hsla(0., 0., 0.16, 0.92))
             .border_1()
@@ -154,7 +172,7 @@ fn scroller(key: SharedString, arrow_center: f32, children: Vec<AnyElement>, win
             .child(icon(symbol, 14.))
             .on_click(move |_, window, _| {
                 let off = scroll.offset();
-                let page = scroll.bounds().size.width - px(2. * GUTTER);
+                let page = scroll.bounds().size.width * 0.85;
                 let x = (off.x - page * dir).clamp(-scroll.max_offset().x, px(0.));
                 scroll.set_offset(point(x, off.y));
                 window.refresh();
@@ -168,8 +186,8 @@ fn scroller(key: SharedString, arrow_center: f32, children: Vec<AnyElement>, win
             h_flex()
                 .id(key)
                 .items_start()
-                .px(px(GUTTER))
-                .gap(px(crate::ui::GAP))
+                .px(u(GUTTER))
+                .gap(u(crate::ui::GAP))
                 .overflow_x_scroll()
                 // A vertical wheel must scroll the page, not this row.
                 .restrict_scroll_to_axis()
@@ -202,8 +220,8 @@ fn scroller(key: SharedString, arrow_center: f32, children: Vec<AnyElement>, win
                 })
                 .children(children),
         )
-        .when(offset < px(0.), |d| d.child(arrow("left", "chevron.left", -1.).left(px(14.))))
-        .when(max > px(0.) && offset > -max + px(1.), |d| d.child(arrow("right", "chevron.right", 1.).right(px(14.))))
+        .when(offset < px(0.), |d| d.child(arrow("left", "chevron.left", -1.).left(u(14.))))
+        .when(max > px(0.) && offset > -max + px(1.), |d| d.child(arrow("right", "chevron.right", 1.).right(u(14.))))
         .into_any_element()
 }
 
@@ -211,21 +229,21 @@ fn caption(item: &Item, centered: bool) -> Div {
     if centered {
         return v_flex()
             .w_full()
-            .pt(px(10.))
-            .child(div().w_full().text_center().truncate().text_size(px(13.)).text_color(color::text()).child(item.name.clone()));
+            .pt(u(10.))
+            .child(div().w_full().text_center().truncate().text_size(u(13.)).text_color(color::text()).child(item.name.clone()));
     }
     v_flex()
         .w_full()
-        .pt(px(7.))
-        .text_size(px(13.))
-        .line_height(px(16.))
+        .pt(u(7.))
+        .text_size(u(13.))
+        .line_height(u(16.))
         .child(
             h_flex()
                 .w_full()
                 .items_start()
                 .gap_1()
                 .child(div().flex_1().min_w_0().line_clamp(2).text_color(color::text()).child(item.name.clone()))
-                .when(item.explicit, |d| d.child(explicit().mt(px(2.)))),
+                .when(item.explicit, |d| d.child(explicit().mt(u(2.)))),
         )
         .when(!item.subtitle.is_empty(), |d| d.child(div().w_full().truncate().text_color(color::text2()).child(item.subtitle.clone())))
 }
@@ -249,7 +267,7 @@ pub fn cover_card(key: &str, item: &Item, w: f32, radius: f32, captions: bool, c
     let r = if round { w / 2. } else { radius };
     v_flex()
         .id(SharedString::from(format!("{key}-{}", item.id)))
-        .w(px(w))
+        .w(u(w))
         .flex_none()
         .cursor_pointer()
         .child(artwork_box(w, w, r, src).hover(|s| s.opacity(0.85)))
@@ -267,19 +285,20 @@ fn tall_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyEleme
     let full = item.tall.as_deref().and_then(|t| images::image_wh(&cropped(t), fw, fw * 4 / 3, cx));
     let cover = if full.is_none() { item.artwork.as_deref().and_then(|a| images::image(a, fw, cx)) } else { None };
     let fade = if full.is_some() { black() } else { bg };
+    let backing = full.is_none();
     div()
         .id(SharedString::from(format!("tall-{j}-{}", item.id)))
         .relative()
-        .w(px(w))
-        .h(px(h))
+        .w(u(w))
+        .h(u(h))
         .flex_none()
-        .rounded(px(6.))
-        .bg(bg)
+        .rounded(u(6.))
+        .when(backing, |d| d.bg(bg))
         .cursor_pointer()
         .hover(|s| s.opacity(0.9))
-        .when_some(full, |d, s| d.child(img(s).absolute().inset_0().size_full().rounded(px(6.)).object_fit(ObjectFit::Cover)))
-        .when_some(cover, |d, s| d.child(img(s).absolute().top_0().left_0().w(px(w)).h(px(w)).rounded_t(px(6.))))
-        .child(div().absolute().inset_0().rounded(px(6.)).bg(linear_gradient(
+        .when_some(full, |d, s| d.child(img(s).absolute().inset_0().size_full().rounded(u(6.)).object_fit(ObjectFit::Cover)))
+        .when_some(cover, |d, s| d.child(img(s).absolute().top_0().left_0().w(u(w)).h(u(w)).rounded_t(u(6.))))
+        .child(div().absolute().inset_0().rounded(u(6.)).bg(linear_gradient(
             180.,
             linear_color_stop(fade.opacity(0.), 0.5),
             linear_color_stop(fade.opacity(0.92), 0.92),
@@ -287,21 +306,20 @@ fn tall_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyEleme
         .child(
             v_flex()
                 .absolute()
-                .left(px(16.))
-                .right(px(16.))
-                .bottom(px(16.))
+                .left(u(16.))
+                .right(u(16.))
+                .bottom(u(16.))
                 .text_color(white())
-                .when(!item.badge.is_empty(), |d| d.child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).opacity(0.85).truncate().child(item.badge.clone())))
+                .when(!item.badge.is_empty(), |d| d.child(div().text_size(u(11.)).font_weight(FontWeight::SEMIBOLD).opacity(0.85).truncate().child(item.badge.clone())))
                 .child(
                     h_flex()
                         .items_start()
                         .gap_1()
-                        .child(div().min_w_0().text_size(px(14.)).line_height(px(17.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(item.name.clone()))
-                        .when(item.explicit, |d| d.child(explicit().mt(px(3.)))),
+                        .child(div().min_w_0().text_size(u(14.)).line_height(u(17.)).font_weight(FontWeight::SEMIBOLD).line_clamp(2).child(item.name.clone()))
+                        .when(item.explicit, |d| d.child(explicit().mt(u(3.)))),
                 )
-                .when(!item.subtitle.is_empty(), |d| d.child(div().text_size(px(12.)).opacity(0.82).truncate().child(item.subtitle.clone()))),
+                .when(!item.subtitle.is_empty(), |d| d.child(div().text_size(u(12.)).opacity(0.82).truncate().child(item.subtitle.clone()))),
         )
-        .child(div().absolute().inset_0().rounded(px(6.)).border_1().border_color(color::art_border()))
         .on_click(open(item, ctx))
         .context_menu(menu_for(item, ctx))
         .into_any_element()
@@ -316,34 +334,34 @@ fn feature_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyEl
     let bg: Hsla = item.bg_color.as_deref().and_then(hex).unwrap_or(rgb(0x2a2a2a).into());
     let subtitle = if item.subtitle.is_empty() { item.tagline.clone() } else { item.subtitle.clone() };
     let overlay = (!item.subtitle.is_empty() && !item.tagline.is_empty()).then(|| item.tagline.clone());
-    let line = |text: String, c: Hsla| div().text_size(px(17.)).line_height(px(22.)).text_color(c).truncate().child(text);
+    let line = |text: String, c: Hsla| div().text_size(u(17.)).line_height(u(22.)).text_color(c).truncate().child(text);
     v_flex()
         .id(SharedString::from(format!("feature-{j}-{}", item.id)))
-        .w(px(w))
+        .w(u(w))
         .flex_none()
         .cursor_pointer()
         .child(
             v_flex()
-                .h(px(60.))
-                .child(div().text_size(px(11.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text2()).truncate().child(item.badge.clone()))
+                .h(u(60.))
+                .child(div().text_size(u(11.)).line_height(u(16.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text2()).truncate().child(item.badge.clone()))
                 .child(line(item.name.clone(), color::text()))
                 .child(line(subtitle, color::text2())),
         )
         .child(
             div()
                 .relative()
-                .mt(px(8.))
-                .w(px(w))
-                .h(px(h))
-                .rounded(px(9.))
+                .mt(u(8.))
+                .w(u(w))
+                .h(u(h))
+                .rounded(u(9.))
                 .bg(bg)
                 .hover(|s| s.opacity(0.9))
-                .when_some(wide, |d, s| d.child(img(s).size_full().rounded(px(9.)).object_fit(ObjectFit::Cover)))
+                .when_some(wide, |d, s| d.child(img(s).size_full().rounded(u(9.)).object_fit(ObjectFit::Cover)))
                 .when_some(cover, |d, s| {
-                    d.child(div().absolute().right(px(16.)).bottom(px(16.)).size(px(h * 0.6)).rounded(px(4.)).shadow_lg().child(art(s, 4.)))
+                    d.child(div().absolute().right(u(16.)).bottom(u(16.)).size(u(h * 0.6)).rounded(u(4.)).shadow_lg().child(art(s, 4.)))
                 })
                 .when_some(overlay, |d, text| {
-                    d.child(div().absolute().inset_0().rounded(px(9.)).bg(linear_gradient(
+                    d.child(div().absolute().inset_0().rounded(u(9.)).bg(linear_gradient(
                         180.,
                         linear_color_stop(black().opacity(0.), 0.6),
                         linear_color_stop(black().opacity(0.6), 1.),
@@ -351,17 +369,17 @@ fn feature_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyEl
                     .child(
                         div()
                             .absolute()
-                            .left(px(16.))
-                            .bottom(px(16.))
-                            .right(px(16.))
-                            .text_size(px(12.))
+                            .left(u(16.))
+                            .bottom(u(16.))
+                            .right(u(16.))
+                            .text_size(u(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(white())
                             .line_clamp(2)
                             .child(text),
                     )
                 })
-                .child(div().absolute().inset_0().rounded(px(9.)).border_1().border_color(color::art_border())),
+                .child(div().absolute().inset_0().rounded(u(9.)).border_1().border_color(color::art_border())),
         )
         .on_click(open(item, ctx))
         .context_menu(menu_for(item, ctx))
@@ -371,23 +389,23 @@ fn feature_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyEl
 fn wide_box(id: SharedString, w: f32, src: Option<ImageSource>, title: String, subtitle: String, explicit_: bool) -> Stateful<Div> {
     v_flex()
         .id(id)
-        .w(px(w))
+        .w(u(w))
         .flex_none()
         .cursor_pointer()
         .child(artwork_box(w, (w * 9. / 16.).round(), 6., src).hover(|s| s.opacity(0.85)))
         .child(
             v_flex()
                 .w_full()
-                .pt(px(7.))
-                .text_size(px(13.))
-                .line_height(px(16.))
+                .pt(u(7.))
+                .text_size(u(13.))
+                .line_height(u(16.))
                 .child(
                     h_flex()
                         .w_full()
                         .items_start()
                         .gap_1()
                         .child(div().flex_1().min_w_0().line_clamp(2).text_color(color::text()).child(title))
-                        .when(explicit_, |d| d.child(explicit().mt(px(2.)))),
+                        .when(explicit_, |d| d.child(explicit().mt(u(2.)))),
                 )
                 .when(!subtitle.is_empty(), |d| d.child(div().w_full().truncate().text_color(color::text2()).child(subtitle))),
         )
@@ -424,7 +442,7 @@ pub fn song_columns(all: &Arc<Vec<Track>>, rows: usize, w: f32, subtitle: fn(&Tr
         .enumerate()
         .map(|(c, chunk)| {
             v_flex()
-                .w(px(w))
+                .w(u(w))
                 .flex_none()
                 .children(chunk.iter().enumerate().map(|(r, t)| song_cell(c * rows + r, t, all.clone(), w, subtitle(t), ctx, cx)))
                 .into_any_element()
@@ -439,10 +457,10 @@ pub fn song_cell(ix: usize, t: &Track, all: Arc<Vec<Track>>, w: f32, subtitle: S
     let (mt, mc, dt, dc) = (t.clone(), ctx.clone(), t.clone(), ctx.clone());
     h_flex()
         .id(SharedString::from(format!("song-{ix}-{}", t.id)))
-        .w(px(w))
-        .h(px(56.))
+        .w(u(w))
+        .h(u(56.))
         .flex_none()
-        .gap(px(16.))
+        .gap(u(16.))
         .border_t_1()
         .border_color(color::stroke())
         .child(artwork_box(40., 40., 4., src))
@@ -450,8 +468,8 @@ pub fn song_cell(ix: usize, t: &Track, all: Arc<Vec<Track>>, w: f32, subtitle: S
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(13.))
-                .line_height(px(16.))
+                .text_size(u(13.))
+                .line_height(u(16.))
                 .child(
                     h_flex()
                         .gap_1()
@@ -480,18 +498,18 @@ fn episode(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement
     let (mi, mc) = (item.clone(), ctx.clone());
     h_flex()
         .id(SharedString::from(format!("episode-{j}-{}", item.id)))
-        .w(px(w))
-        .h(px(96.))
+        .w(u(w))
+        .h(u(96.))
         .flex_none()
-        .gap(px(20.))
+        .gap(u(20.))
         .cursor_pointer()
         .child(artwork_box(96., 96., 4., src).hover(|s| s.opacity(0.85)))
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().text_size(px(15.)).line_height(px(19.)).text_color(color::text()).line_clamp(2).child(item.name.clone()))
-                .when(!note.is_empty(), |d| d.child(div().text_size(px(12.)).line_height(px(16.)).text_color(color::text2()).line_clamp(2).child(note))),
+                .child(div().text_size(u(15.)).line_height(u(19.)).text_color(color::text()).line_clamp(2).child(item.name.clone()))
+                .when(!note.is_empty(), |d| d.child(div().text_size(u(12.)).line_height(u(16.)).text_color(color::text2()).line_clamp(2).child(note))),
         )
         .child(
             crate::player_bar::more_button(SharedString::from(format!("episode-more-{j}")))
@@ -520,12 +538,12 @@ pub fn result_card(id: SharedString, item: &Item, w: f32, h: f32, thumb: f32, ti
     let src = item.artwork.as_deref().and_then(|a| images::image(a, fetch_px(thumb), cx));
     h_flex()
         .id(id)
-        .w(px(w))
-        .h(px(h))
+        .w(u(w))
+        .h(u(h))
         .flex_none()
-        .px(px(12.))
-        .gap(px(16.))
-        .rounded(px(8.))
+        .px(u(12.))
+        .gap(u(16.))
+        .rounded(u(8.))
         .bg(color::raised())
         .border_1()
         .border_color(color::raised_border())
@@ -539,10 +557,10 @@ pub fn result_card(id: SharedString, item: &Item, w: f32, h: f32, thumb: f32, ti
                 .child(
                     h_flex()
                         .gap_1()
-                        .child(div().min_w_0().truncate().text_size(px(title_size)).text_color(color::text()).child(item.name.clone()))
+                        .child(div().min_w_0().truncate().text_size(u(title_size)).text_color(color::text()).child(item.name.clone()))
                         .when(item.explicit, |d| d.child(explicit())),
                 )
-                .child(div().truncate().text_size(px(13.)).text_color(color::text2()).child(kind_line(item))),
+                .child(div().truncate().text_size(u(13.)).text_color(color::text2()).child(kind_line(item))),
         )
         .on_click(open(item, ctx))
         .context_menu(menu_for(item, ctx))
@@ -553,10 +571,10 @@ pub fn result_card(id: SharedString, item: &Item, w: f32, h: f32, thumb: f32, ti
 fn top_grid(items: &[Item], ctx: &Ctx, cx: &mut App) -> AnyElement {
     let w = ctx.grid.item(3);
     div()
-        .px(px(GUTTER))
+        .px(u(GUTTER))
         .flex()
         .flex_wrap()
-        .gap(px(crate::ui::GAP))
+        .gap(u(crate::ui::GAP))
         .children(items.iter().enumerate().map(|(j, item)| result_card(SharedString::from(format!("top-{j}-{}", item.id)), item, w, 150., 120., 16., ctx, cx)))
         .into_any_element()
 }

@@ -13,7 +13,7 @@ use gpui_kit::*;
 use crate::{
     player::Player,
     settings::{BANDS, PRESETS},
-    ui::{color, h_flex, v_flex},
+    ui::{u, color, h_flex, v_flex},
 };
 
 const RANGE: f32 = 12.0;
@@ -56,23 +56,23 @@ impl EqView {
         v_flex()
             .items_center()
             .gap_2()
-            .child(div().text_size(px(10.)).text_color(color::text3()).child(format!("{db:+.1}")))
+            .child(div().text_size(u(10.)).text_color(color::text3()).child(format!("{db:+.1}")))
             .child(
                 div()
                     .id(("band", i))
                     .relative()
-                    .w(px(28.))
-                    .h(px(TRACK_H))
+                    .w(u(28.))
+                    .h(u(TRACK_H))
                     .cursor_pointer()
-                    .child(div().absolute().left(px(12.5)).top_0().w(px(3.)).h_full().rounded_full().bg(white().opacity(0.15)))
+                    .child(div().absolute().left(u(12.5)).top_0().w(u(3.)).h_full().rounded_full().bg(white().opacity(0.15)))
                     // 0 dB line
-                    .child(div().absolute().left(px(6.)).top(px(TRACK_H / 2.)).w(px(16.)).h(px(1.)).bg(white().opacity(0.2)))
+                    .child(div().absolute().left(u(6.)).top(u(TRACK_H / 2.)).w(u(16.)).h(u(1.)).bg(white().opacity(0.2)))
                     .child(
                         div()
                             .absolute()
-                            .left(px(5.))
-                            .top(px(knob_top - 9.))
-                            .size(px(18.))
+                            .left(u(5.))
+                            .top(u(knob_top - 9.))
+                            .size(u(18.))
                             .rounded_full()
                             .bg(if enabled { white() } else { white().opacity(0.4) })
                             .shadow_md(),
@@ -106,7 +106,7 @@ impl EqView {
                     )
                     .on_mouse_down(MouseButton::Left, cx.listener(move |eq, e: &MouseDownEvent, _, cx| eq.drag(i, e.position, cx))),
             )
-            .child(div().text_size(px(11.)).text_color(color::text2()).child(BANDS[i]))
+            .child(div().text_size(u(11.)).text_color(color::text2()).child(BANDS[i]))
     }
 }
 
@@ -130,7 +130,7 @@ impl Render for EqView {
                             })
                         }),
                     )
-                    .child(div().text_size(px(13.)).child("Ein"))
+                    .child(div().text_size(u(13.)).child("Ein"))
                     .child(div().flex_1())
                     .child(Button::new("preset").outline().label(s.eq_preset.clone()).dropdown_menu(move |mut menu, _, _| {
                         for (name, values) in PRESETS {
@@ -143,6 +143,6 @@ impl Render for EqView {
                     })),
             )
             .child(h_flex().justify_between().px_2().children(bands))
-            .when(!on, |d| d.child(div().text_size(px(12.)).text_color(color::text3()).child("Der Equalizer ist aus.")))
+            .when(!on, |d| d.child(div().text_size(u(12.)).text_color(color::text3()).child("Der Equalizer ist aus.")))
     }
 }

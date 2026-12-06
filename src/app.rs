@@ -17,30 +17,67 @@ use crate::{
     player::{Player, PlayerEvent},
     player_bar::{Panel, Panels, PlayerBar},
     token,
-    ui::{Tint, caption_buttons, color, h_flex, hex, icon, round_button, v_flex},
+    ui::{u, Tint, caption_buttons, color, h_flex, hex, icon, round_button, v_flex},
 };
 
 actions!(amr, [TogglePlay, NextTrack, PreviousTrack, VolumeUp, VolumeDown, FocusSearch, GoBack]);
 
 pub const CONTEXT: &str = "AppView";
-pub const SIDEBAR_W: f32 = 240.;
-pub const PANEL_W: f32 = 330.;
+pub const SIDEBAR_W: f32 = 260.;
 /// Space the window buttons take at the top right.
 const CAPTION_W: f32 = 138.;
 
-pub fn bind_keys(cx: &mut App) {
-    // Not while typing in a text field (the search box handles its own keys).
-    let ctx = Some("AppView && !Input");
-    cx.bind_keys([
-        KeyBinding::new("space", TogglePlay, ctx),
-        KeyBinding::new("ctrl-right", NextTrack, ctx),
-        KeyBinding::new("ctrl-left", PreviousTrack, ctx),
-        KeyBinding::new("ctrl-up", VolumeUp, Some(CONTEXT)),
-        KeyBinding::new("ctrl-down", VolumeDown, Some(CONTEXT)),
-        KeyBinding::new("ctrl-f", FocusSearch, Some(CONTEXT)),
-        KeyBinding::new("alt-left", GoBack, Some(CONTEXT)),
-    ]);
+/// Keyboard shortcuts: (action, label, default key); changeable in the settings.
+pub const SHORTCUTS: &[(&str, &str, &str)] = &[
+    ("TogglePlay", "Wiedergabe / Pause", "space"),
+    ("NextTrack", "Nächster Titel", "ctrl-right"),
+    ("PreviousTrack", "Vorheriger Titel", "ctrl-left"),
+    ("VolumeUp", "Lauter", "ctrl-up"),
+    ("VolumeDown", "Leiser", "ctrl-down"),
+    ("FocusSearch", "Suchen", "ctrl-f"),
+    ("GoBack", "Zurück", "alt-left"),
+];
+
+fn binding(action: &str, key: &str) -> Option<KeyBinding> {
+    // GPUI wants 'static keystrokes; a few bytes per (rare) shortcut change.
+    let key: &'static str = Box::leak(key.to_string().into_boxed_str());
+    // Space and arrows must not fire while typing in a text field.
+    let typing = Some("AppView && !Input");
+    Some(match action {
+        "TogglePlay" => KeyBinding::new(key, TogglePlay, typing),
+        "NextTrack" => KeyBinding::new(key, NextTrack, typing),
+        "PreviousTrack" => KeyBinding::new(key, PreviousTrack, typing),
+        "VolumeUp" => KeyBinding::new(key, VolumeUp, Some(CONTEXT)),
+        "VolumeDown" => KeyBinding::new(key, VolumeDown, Some(CONTEXT)),
+        "FocusSearch" => KeyBinding::new(key, FocusSearch, Some(CONTEXT)),
+        "GoBack" => KeyBinding::new(key, GoBack, Some(CONTEXT)),
+        _ => return None,
+    })
 }
+
+/// Key of a shortcut: the user's choice, else the default.
+pub fn shortcut_key(action: &str, keys: &[(String, String)]) -> String {
+    keys.iter()
+        .find(|(a, _)| a == action)
+        .map(|(_, k)| k.clone())
+        .or_else(|| SHORTCUTS.iter().find(|s| s.0 == action).map(|s| s.2.to_string()))
+        .unwrap_or_default()
+}
+
+pub fn bind_keys(cx: &mut App, keys: &[(String, String)]) {
+    cx.bind_keys(SHORTCUTS.iter().filter_map(|(a, _, _)| binding(a, &shortcut_key(a, keys))));
+}
+
+/// Move a shortcut to another key while running: the old key is switched off, the new one bound
+/// (later bindings win).
+pub fn rebind(cx: &mut App, action: &str, old: &str, new: &str) {
+    let old: &'static str = Box::leak(old.to_string().into_boxed_str());
+    cx.bind_keys([KeyBinding::new(old, NoAction, Some(CONTEXT))]);
+    cx.bind_keys(binding(action, new));
+}
+
+/// Slide time of the side panel.
+const PANEL_ANIM: Duration = Duration::from_millis(220);
 
 #[derive(Clone, PartialEq)]
 pub enum Route {
@@ -101,6 +138,7 @@ pub struct AppView {
     pub(crate) player: Entity<Player>,
     pub(crate) panels: Entity<Panels>,
     bar: Entity<PlayerBar>,
+    images: Entity<images::Images>,
     pub(crate) route: Route,
     history: Vec<Route>,
     pins_open: bool,
@@ -112,6 +150,16 @@ pub struct AppView {
     pub(crate) sort: (SortKey, bool),
     /// Selected artist on the library's "Künstler" page.
     pub(crate) artist_sel: Option<String>,
+    /// Bumped when a sidebar tab is clicked again: its page starts over (scroll, search).
+    pub(crate) page_gen: usize,
+    /// Bumped on every page change, restarting the fade-in.
+    page_anim: usize,
+    /// Side panel slide: bumped on open/close; the closing panel stays until it has slid out.
+    panel_anim: usize,
+    last_panel: Option<Panel>,
+    closing: Option<Panel>,
+    /// The side panel's edge is being dragged.
+    pub(crate) panel_drag: bool,
     search_debounce: Option<Task<()>>,
     /// Track list of the open collection; recreated per page so each opens at the top.
     pub(crate) list: ListState,
@@ -134,7 +182,26 @@ impl AppView {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Suchen"));
 
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
-        cx.observe(&panels, |this, _, cx| {
+        cx.observe(&panels, |this, panels, cx| {
+            let open = panels.read(cx).open;
+            if open != this.last_panel {
+                this.panel_anim += 1;
+                this.closing = if open.is_none() { this.last_panel } else { None };
+                this.last_panel = open;
+                if this.closing.is_some() {
+                    let anim = this.panel_anim;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(PANEL_ANIM).await;
+                        let _ = this.update(cx, |this, cx| {
+                            if this.panel_anim == anim {
+                                this.closing = None;
+                                cx.notify();
+                            }
+                        });
+                    })
+                    .detach();
+                }
+            }
             this.load_lyrics(cx);
             cx.notify();
         })
@@ -177,6 +244,18 @@ impl AppView {
                     _ => Route::Home,
                 };
                 this.navigate(route, cx);
+                if v["dialog"] == "settings" {
+                    let (player, window) = (this.player.clone(), this.window);
+                    cx.defer(move |cx| {
+                        let _ = window.update(cx, |_, window, cx| crate::dialogs::settings(player, window, cx));
+                    });
+                }
+                if v["panel"] == "lyrics" {
+                    this.panels.update(cx, |p, cx| {
+                        p.open = Some(Panel::Lyrics);
+                        cx.notify();
+                    });
+                }
                 if v["panel"] == "queue" {
                     this.panels.update(cx, |p, cx| {
                         p.open = Some(Panel::Queue);
@@ -234,6 +313,7 @@ impl AppView {
             player,
             panels,
             bar,
+            images: cx.new(|_| images::Images::new()),
             route: Route::Home,
             history: Vec::new(),
             pins_open: true,
@@ -242,6 +322,12 @@ impl AppView {
             search_library: false,
             sort: (SortKey::Default, false),
             artist_sel: None,
+            page_gen: 0,
+            page_anim: 0,
+            panel_anim: 0,
+            last_panel: None,
+            closing: None,
+            panel_drag: false,
             search_debounce: None,
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             list_key: (String::new(), 0),
@@ -268,7 +354,28 @@ impl AppView {
             });
         }
         self.history.push(std::mem::replace(&mut self.route, route));
+        self.page_anim += 1;
         self.load_route(cx);
+        cx.notify();
+    }
+
+    /// A sidebar tab clicked while open: back to its start (top of the page, empty search).
+    fn reset_tab(&mut self, cx: &mut Context<Self>) {
+        self.page_gen += 1;
+        self.page_anim += 1;
+        self.sort = (SortKey::Default, false);
+        if self.route == Route::Search {
+            self.search_term.clear();
+            let (search, window) = (self.search.clone(), self.window);
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |_, window, cx| {
+                    search.update(cx, |s, cx| {
+                        s.set_value("", window, cx);
+                        s.focus(window, cx);
+                    })
+                });
+            });
+        }
         cx.notify();
     }
 
@@ -312,6 +419,7 @@ impl AppView {
         if let Some(route) = self.history.pop() {
             self.sort = (SortKey::Default, false);
             self.route = route;
+            self.page_anim += 1;
             self.load_route(cx);
             cx.notify();
         }
@@ -371,7 +479,8 @@ impl AppView {
         if self.panels.read(cx).open != Some(Panel::Lyrics) {
             return;
         }
-        let Some(id) = self.player.read(cx).current().and_then(|t| t.catalog_id.clone()) else { return };
+        // Songs Apple has no lyrics for don't ask (the button is off for them).
+        let Some(id) = self.player.read(cx).current().filter(|t| t.lyrics).and_then(|t| t.catalog_id.clone()) else { return };
         self.library.update(cx, |lib, cx| lib.load(&format!("lyrics:{id}"), cx));
     }
 
@@ -397,18 +506,18 @@ impl AppView {
         h_flex()
             .id(id)
             .flex_none()
-            .h(px(31.))
+            .h(u(31.))
             .px_2()
-            .when(indent, |d| d.pl(px(20.)))
-            .gap(px(9.))
-            .rounded(px(7.))
-            .text_size(px(13.))
+            .when(indent, |d| d.pl(u(20.)))
+            .gap(u(9.))
+            .rounded(u(7.))
+            .text_size(u(13.))
             .text_color(color::text())
             .when(selected, |d| d.bg(color::selected()).font_weight(FontWeight::SEMIBOLD))
             .when(!selected, |d| d.hover(|s| s.bg(color::hover())))
-            .child(div().w(px(20.)).flex().justify_center().child(leading))
+            .child(div().w(u(20.)).flex().justify_center().child(leading))
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| if this.route == route { this.reset_tab(cx) } else { this.navigate(route.clone(), cx) }))
     }
 
     fn nav(&self, id: &'static str, route: Route, symbol: &'static str, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -421,9 +530,9 @@ impl AppView {
         let art = item.artwork.as_deref().and_then(|a| images::image(a, 20, cx));
         let round = item.kind == Kind::Artist;
         let leading = div()
-            .size(px(20.))
+            .size(u(20.))
             .bg(color::hover())
-            .map(|d| if round { d.rounded_full() } else { d.rounded(px(3.)) })
+            .map(|d| if round { d.rounded_full() } else { d.rounded(u(3.)) })
             .when_some(art, |d, a| d.child(crate::ui::art(a, if round { 10. } else { 3. })))
             .into_any_element();
         let route = match item.kind {
@@ -435,7 +544,7 @@ impl AppView {
 
     fn sidebar(&self, tint: Tint, cx: &mut Context<Self>) -> impl IntoElement {
         let section = |title: &'static str| {
-            div().flex_none().pt(px(14.)).pb(px(4.)).px_2().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text3()).child(title)
+            div().flex_none().pt(u(14.)).pb(u(4.)).px_2().text_size(u(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text3()).child(title)
         };
         let lib = self.library.read(cx);
         let pins = lib.pins.clone();
@@ -477,7 +586,7 @@ impl AppView {
         let avatar = profile.artwork.as_deref().and_then(|a| images::image(a, 26, cx));
 
         v_flex()
-            .w(px(SIDEBAR_W))
+            .w(u(SIDEBAR_W))
             .h_full()
             .flex_none()
             .bg(tint.sidebar)
@@ -487,11 +596,11 @@ impl AppView {
             // Title bar strip with the Apple Music mark, draggable like the macOS toolbar.
             .child(
                 h_flex()
-                    .h(px(50.))
+                    .h(u(50.))
                     .flex_none()
-                    .px(px(22.))
+                    .px(u(22.))
                     .window_control_area(WindowControlArea::Drag)
-                    .child(crate::icons::wordmark().h(px(19.)).w(px(96.)).text_color(white())),
+                    .child(crate::icons::wordmark().h(u(19.)).w(u(96.)).text_color(white())),
             )
             .child(
                 v_flex()
@@ -499,9 +608,9 @@ impl AppView {
                     .flex_1()
                     // Without min_h_0 the list grows past the window and the whole sidebar shifts.
                     .min_h_0()
-                    .px(px(14.))
+                    .px(u(14.))
                     .pb_3()
-                    .gap(px(1.))
+                    .gap(u(1.))
                     .overflow_y_scroll()
                     .child(self.nav("n-search", Route::Search, "magnifyingglass", "Suchen", cx))
                     .child(self.nav("n-home", Route::Home, "house", "Startseite", cx))
@@ -513,15 +622,15 @@ impl AppView {
                             .id("pins")
                             .relative()
                             .flex_none()
-                            .h(px(31.))
+                            .h(u(31.))
                             .px_2()
-                            .gap(px(9.))
-                            .rounded(px(7.))
-                            .text_size(px(13.))
+                            .gap(u(9.))
+                            .rounded(u(7.))
+                            .text_size(u(13.))
                             .hover(|s| s.bg(color::hover()))
                             // Disclosure triangle left of the symbol, as on the web.
-                            .child(div().absolute().left(px(-9.)).text_color(color::text3()).child(icon(if self.pins_open { "arrowtriangle.down.fill" } else { "arrowtriangle.right.fill" }, 7.)))
-                            .child(div().w(px(20.)).flex().justify_center().child(icon("pin", 15.).text_color(color::accent())))
+                            .child(div().absolute().left(u(-9.)).text_color(color::text3()).child(icon(if self.pins_open { "arrowtriangle.down.fill" } else { "arrowtriangle.right.fill" }, 7.)))
+                            .child(div().w(u(20.)).flex().justify_center().child(icon("pin", 15.).text_color(color::accent())))
                             .child(div().flex_1().child("Angepinnt"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pins_open = !this.pins_open;
@@ -546,7 +655,7 @@ impl AppView {
                                 div()
                                     .id("new-playlist")
                                     .mt_3()
-                                    .size(px(22.))
+                                    .size(u(22.))
                                     .rounded_full()
                                     .flex()
                                     .items_center()
@@ -566,16 +675,32 @@ impl AppView {
                     .children(fav_row)
                     .children(playlist_rows),
             )
-            .child(
-                h_flex()
-                    .h(px(50.))
-                    .flex_none()
-                    .px(px(22.))
-                    .gap_2()
-                    .text_size(px(13.))
-                    .child(div().size(px(26.)).rounded_full().bg(color::pressed()).when_some(avatar, |d, a| d.child(crate::ui::art(a, 13.))))
-                    .child(div().truncate().text_color(color::text()).child(profile.name)),
-            )
+            .child(self.profile_button(profile.name, avatar))
+    }
+
+    /// Your name at the bottom of the sidebar; opens settings like the web player's menu.
+    fn profile_button(&self, name: String, avatar: Option<ImageSource>) -> impl IntoElement {
+        let player = self.player.clone();
+        div().flex_none().px(u(12.)).pb(u(8.)).child(
+            gpui_kit::component::button::Button::new("profile")
+                .ghost()
+                .w_full()
+                .h(u(42.))
+                .justify_start()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .text_size(u(13.))
+                        .child(div().size(u(26.)).rounded_full().bg(color::pressed()).when_some(avatar, |d, a| d.child(crate::ui::art(a, 13.))))
+                        .child(div().truncate().text_color(color::text()).child(name)),
+                )
+                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
+                    let (p1, p2) = (player.clone(), player.clone());
+                    menu.item(PopupMenuItem::new("Einstellungen …").on_click(move |_, window, cx| crate::dialogs::settings(p1.clone(), window, cx)))
+                        .item(PopupMenuItem::new("Equalizer …").on_click(move |_, window, cx| crate::dialogs::equalizer(p2.clone(), window, cx)))
+                }),
+        )
     }
 
     // ── Toolbar ────────────────────────────────────────────────────────────────────────────
@@ -592,7 +717,7 @@ impl AppView {
                 .flex()
                 .items_center()
                 .rounded_full()
-                .text_size(px(12.))
+                .text_size(u(12.))
                 .font_weight(FontWeight::MEDIUM)
                 .when(selected, |d| d.bg(white().opacity(0.12)))
                 .when(!selected, |d| d.cursor_pointer().hover(|s| s.bg(color::hover())))
@@ -605,18 +730,18 @@ impl AppView {
         };
         h_flex()
             .absolute()
-            .top(px(6.))
+            .top(u(6.))
             .left_0()
             .right_0()
-            .px(px(60.))
+            .px(u(60.))
             .gap_3()
             .justify_center()
             .child(
                 h_flex()
                     .id("search-field")
                     .w(relative(0.5))
-                    .max_w(px(560.))
-                    .h(px(34.))
+                    .max_w(u(560.))
+                    .h(u(34.))
                     .px_3()
                     .gap_2()
                     .rounded_full()
@@ -630,13 +755,13 @@ impl AppView {
                         cx.stop_propagation();
                     })
                     .child(icon("magnifyingglass", 12.).text_color(color::text2()))
-                    .child(div().flex_1().text_size(px(13.)).child(Input::new(&self.search).appearance(false).cleanable(true))),
+                    .child(div().flex_1().text_size(u(13.)).child(Input::new(&self.search).appearance(false).cleanable(true))),
             )
             .child(
                 h_flex()
                     .id("search-scope")
-                    .h(px(32.))
-                    .p(px(3.))
+                    .h(u(32.))
+                    .p(u(3.))
                     .rounded_full()
                     .border_1()
                     .border_color(white().opacity(0.16))
@@ -680,15 +805,16 @@ impl AppView {
         Some(
             h_flex()
                 .id("page-actions")
-                .h(px(36.))
-                .px(px(1.))
+                .h(u(36.))
+                .px(u(1.))
                 .rounded_full()
                 .bg(black().opacity(0.22))
                 .border_1()
                 .border_color(white().opacity(0.1))
                 .occlude()
                 .when_some(link, |d, url| {
-                    d.child(round_button("share", "square.and.arrow.up", 30., 13.).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))))
+                    let title = item.name.clone();
+                    d.child(round_button("share", "square.and.arrow.up", 30., 13.).on_click(move |_, window, _| crate::share::share(window, &title, &url)))
                 })
                 .child(more)
                 .into_any_element(),
@@ -702,7 +828,7 @@ impl AppView {
         let app = cx.entity().downgrade();
         gpui_kit::component::button::Button::new("sort")
             .ghost()
-            .h(px(28.))
+            .h(u(28.))
             .rounded_full()
             .text_color(color::text())
             .child(h_flex().gap_1().child(icon("arrow.up.arrow.down", 12.)).child(icon("chevron.down", 9.)))
@@ -734,8 +860,8 @@ impl AppView {
             .absolute()
             .top_0()
             .left_0()
-            .right(px(if panel_open { 0. } else { CAPTION_W }))
-            .h(px(crate::pages::TOP))
+            .right(u(if panel_open { 0. } else { CAPTION_W }))
+            .h(u(crate::pages::TOP))
             .child(
                 h_flex()
                     .size_full()
@@ -759,7 +885,7 @@ impl AppView {
                     .children(actions),
             )
             .when_some(title, |d, t| {
-                d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t))
+                d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(u(13.)).font_weight(FontWeight::SEMIBOLD).child(t))
             })
             .when(self.route == Route::Search, |d| d.child(self.search_bar(cx)))
             .into_any_element()
@@ -771,7 +897,7 @@ impl AppView {
             .items_center()
             .justify_center()
             .gap_3()
-            .child(crate::icons::wordmark().h(px(40.)).w(px(202.)).text_color(white()))
+            .child(crate::icons::wordmark().h(u(40.)).w(u(202.)).text_color(white()))
             .child(div().font_family(crate::ui::DISPLAY_FONT).text_2xl().font_weight(FontWeight::SEMIBOLD).child("Bei Apple Music anmelden"))
             .child(div().text_sm().text_color(color::text2()).child("Melde dich mit deiner Apple ID an, um deine Mediathek zu sehen."))
             .child(crate::pages::play_pill("login", "Anmelden", None).on_click(cx.listener(|this, _, _, cx| this.player.read(cx).authorize())))
@@ -786,6 +912,11 @@ impl Focusable for AppView {
 
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let zoom = self.player.read(cx).settings.zoom;
+        // The UI zoom: every design size is in rems.
+        window.set_rem_size(px(16. * zoom));
+        images::set_scale(window.scale_factor() * zoom, cx);
+        self.images.update(cx, |i, _| i.next_frame());
         let tint = self.tint(cx);
         let panel = self.panels.read(cx).open;
         let content = if self.player.read(cx).authorized == Some(false) {
@@ -793,10 +924,21 @@ impl Render for AppView {
         } else {
             self.page(tint, window, cx)
         };
-        let side = panel.map(|p| self.panel(p, cx));
+        let animate = self.player.read(cx).settings.animations;
+        let panel_w = self.player.read(cx).settings.panel_width;
+        let side = panel.or(self.closing).map(|p| self.panel(p, panel.is_none(), self.panel_anim, animate, cx));
         let toolbar = self.toolbar(panel.is_some(), cx);
+        // New pages fade in instead of popping.
+        let content = div().size_full().child(content);
+        let content = if animate {
+            content
+                .with_animation(("page", self.page_anim), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(0.35 + 0.65 * t))
+                .into_any_element()
+        } else {
+            content.into_any_element()
+        };
 
-        h_flex()
+        let root = h_flex()
             .id("app")
             .key_context(CONTEXT)
             .track_focus(&self.focus)
@@ -833,12 +975,12 @@ impl Render for AppView {
                     .children(side)
                     .child(caption_buttons(window))
                     .child(
-                        h_flex().absolute().bottom(px(14.)).left_0().right(px(if panel.is_some() { PANEL_W } else { 0. })).justify_center().child(
+                        h_flex().absolute().bottom(u(14.)).left_0().right(u(if panel.is_some() { panel_w } else { 0. })).justify_center().child(
                             div()
                                 .id("pill")
-                                .w(px(800.))
+                                .w(u(800.))
                                 .max_w(relative(0.94))
-                                .h(px(58.))
+                                .h(u(58.))
                                 .rounded_full()
                                 .bg(tint.pill)
                                 .border_1()
@@ -850,6 +992,37 @@ impl Render for AppView {
                                 .child(self.bar.clone()),
                         ),
                     ),
-            )
+            );
+        // While the panel edge is dragged, follow the pointer anywhere in the window.
+        let drag = self.panel_drag.then(|| {
+            let this = cx.entity().downgrade();
+            canvas(|_, _, _| {}, move |_, _, window, _| {
+                let (mv, up) = (this.clone(), this.clone());
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let right = window.viewport_size().width;
+                        let _ = mv.update(cx, |app, cx| {
+                            app.player.update(cx, |p, cx| {
+                                p.settings.panel_width = (f32::from(right - e.position.x) / p.settings.zoom).clamp(260., 560.);
+                                cx.notify();
+                            })
+                        });
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Bubble {
+                        let _ = up.update(cx, |app, cx| {
+                            app.panel_drag = false;
+                            app.player.read(cx).settings.save();
+                            cx.notify();
+                        });
+                    }
+                });
+            })
+            .absolute()
+            .size_full()
+        });
+        // Images are held only while shown (see images::Images).
+        image_cache(self.images.clone()).size_full().child(root.children(drag))
     }
 }

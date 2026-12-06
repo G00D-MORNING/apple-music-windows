@@ -13,7 +13,7 @@ use crate::{
     images,
     library::Library,
     player::{Player, Repeat},
-    ui::{color, fmt_time, h_flex, icon, v_flex},
+    ui::{u, color, fmt_time, h_flex, icon, menu_item, v_flex},
 };
 
 /// Which side panel is open (toggled from the pill, shown by the window).
@@ -116,7 +116,7 @@ impl PlayerBar {
             .id(group.clone())
             .group(group.clone())
             .relative()
-            .h(px(20.))
+            .h(u(20.))
             .w_full()
             .flex()
             .items_center()
@@ -124,8 +124,8 @@ impl PlayerBar {
             .child(
                 div()
                     .w_full()
-                    .h(px(if dragging { 6. } else { 3. }))
-                    .group_hover(group.clone(), |s| s.h(px(6.)))
+                    .h(u(if dragging { 6. } else { 3. }))
+                    .group_hover(group.clone(), |s| s.h(u(6.)))
                     .rounded_full()
                     .bg(white().opacity(0.18))
                     .child(
@@ -168,13 +168,13 @@ impl PlayerBar {
 /// Round "…" button that opens a menu on a normal click (like Apple's).
 pub fn more_button(id: impl Into<ElementId>) -> gpui_kit::component::button::Button {
     use gpui_kit::component::button::{Button, ButtonVariants as _};
-    Button::new(id).ghost().size(px(34.)).rounded_full().text_color(color::text()).child(icon("ellipsis", 15.))
+    Button::new(id).ghost().size(u(34.)).rounded_full().text_color(color::text()).child(icon("ellipsis", 15.))
 }
 
 fn control(id: &'static str, name: &'static str, size: f32, enabled: bool, active: bool) -> Stateful<Div> {
     div()
         .id(id)
-        .size(px(34.))
+        .size(u(34.))
         .flex_none()
         .rounded_full()
         .flex()
@@ -203,10 +203,16 @@ impl PlayerBar {
                 Some(t) => {
                     let (lib1, lib2, lib3, t1, t2, t3, t4) = (library.clone(), library.clone(), library.clone(), t.clone(), t.clone(), t.clone(), t.clone());
                     let (app1, app2) = (app.clone(), app.clone());
-                    menu.item(PopupMenuItem::new(if favourite { "Nicht mehr favorisieren" } else { "Favorisieren" }).on_click(move |_, _, cx| {
+                    let (lib4, t5) = (library.clone(), t.clone());
+                    menu.item(menu_item(if favourite { "Favoriten widerrufen" } else { "Favorit:in" }, if favourite { "star.slash" } else { "star" }).on_click(move |_, _, cx| {
                         lib1.update(cx, |l, cx| l.favourite(&t1, !favourite, cx))
                     }))
-                    .item(PopupMenuItem::new("Link zum Titel kopieren").on_click(move |_, _, cx| {
+                    .item(menu_item("Teilen", "square.and.arrow.up").on_click(move |_, window, cx| {
+                        if let Some(url) = lib4.read(cx).song_url(&t5) {
+                            crate::share::share(window, &t5.title, &url);
+                        }
+                    }))
+                    .item(menu_item("Link kopieren", "link").on_click(move |_, _, cx| {
                         if let Some(url) = lib2.read(cx).song_url(&t2) {
                             cx.write_to_clipboard(ClipboardItem::new_string(url));
                         }
@@ -232,6 +238,8 @@ impl Render for PlayerBar {
         let player = self.player.read(cx);
         let track = player.current().cloned();
         let has = track.is_some();
+        // Greyed out for songs without lyrics (Apple's `hasLyrics`).
+        let has_lyrics = track.as_ref().is_some_and(|t| t.lyrics && t.catalog_id.is_some());
         let in_queue = player.index.is_some();
         let playing = player.is_playing();
         let (time, duration, volume) = (player.time, player.duration, player.volume);
@@ -263,12 +271,12 @@ impl Render for PlayerBar {
             .gap_2()
             .child(
                 h_flex()
-                    .gap(px(1.))
+                    .gap(u(1.))
                     .child(control("shuffle", "shuffle", 14., in_queue, shuffled).on_click(on(Player::toggle_shuffle)))
                     .child(control("prev", "backward.fill", 17., in_queue, false).on_click(on(Player::previous)))
                     .child(
                         control("toggle", if playing { "pause.fill" } else { "play.fill" }, 22., has, false)
-                            .size(px(40.))
+                            .size(u(40.))
                             .on_click(on(Player::toggle)),
                     )
                     .child(control("next", "forward.fill", 17., has, false).on_click(on(Player::next)))
@@ -281,16 +289,16 @@ impl Render for PlayerBar {
                 h_flex()
                     .flex_1()
                     .min_w_0()
-                    .h(px(44.))
+                    .h(u(44.))
                     .px_2()
                     .gap_2()
-                    .rounded(px(10.))
+                    .rounded(u(10.))
                     .bg(white().opacity(0.06))
                     .child(
                         div()
-                            .size(px(34.))
+                            .size(u(34.))
                             .flex_none()
-                            .rounded(px(5.))
+                            .rounded(u(5.))
                             .overflow_hidden()
                             .bg(color::hover())
                             .map(|d| match art {
@@ -312,11 +320,24 @@ impl Render for PlayerBar {
                                             .child(
                                                 h_flex()
                                                     .gap_1()
-                                                    .child(div().truncate().text_size(px(12.)).text_color(color::text()).child(track.as_ref().map(|t| t.title.clone()).unwrap_or_default()))
-                                                    .when(favourite, |d| d.child(icon("star.fill", 9.).text_color(color::text2()))),
+                                                    .child(div().truncate().text_size(u(12.)).text_color(color::text()).child(track.as_ref().map(|t| t.title.clone()).unwrap_or_default()))
+                                                    // The star toggles the favourite, like the web player's.
+                                                    .when_some(track.clone().filter(|t| t.catalog_id.is_some()), |d, t| {
+                                                        let lib = self.library.clone();
+                                                        d.child(
+                                                            div()
+                                                                .id("fav")
+                                                                .flex_none()
+                                                                .cursor_pointer()
+                                                                .text_color(if favourite { color::accent() } else { color::text3() })
+                                                                .hover(|s| s.text_color(color::accent()))
+                                                                .child(icon(if favourite { "star.fill" } else { "star" }, 10.))
+                                                                .on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&t, !favourite, cx))),
+                                                        )
+                                                    }),
                                             )
                                             .child(
-                                                div().truncate().text_size(px(11.)).text_color(color::text2()).child(
+                                                div().truncate().text_size(u(11.)).text_color(color::text2()).child(
                                                     track
                                                         .as_ref()
                                                         .map(|t| if t.album.is_empty() { t.artist.clone() } else { format!("{} — {}", t.artist, t.album) })
@@ -325,21 +346,21 @@ impl Render for PlayerBar {
                                             ),
                                     )
                                     .when(has && !live, |d| {
-                                        d.child(div().text_size(px(11.)).text_color(color::text3()).child(format!("{} / {}", fmt_time(time), fmt_time(duration))))
+                                        d.child(div().text_size(u(11.)).text_color(color::text3()).child(format!("{} / {}", fmt_time(time), fmt_time(duration))))
                                     })
-                                    .when(live, |d| d.child(div().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(color::accent()).child("LIVE"))),
+                                    .when(live, |d| d.child(div().text_size(u(10.)).font_weight(FontWeight::SEMIBOLD).text_color(color::accent()).child("LIVE"))),
                             )
-                            .when(has && !live, |d| d.child(div().mt(px(-5.)).mb(px(-6.)).child(self.slider(Knob::Seek, (time / duration.max(1.0)) as f32, cx)))),
+                            .when(has && !live, |d| d.child(div().mt(u(-5.)).mb(u(-6.)).child(self.slider(Knob::Seek, (time / duration.max(1.0)) as f32, cx)))),
                     ),
             )
             .child(
                 h_flex()
-                    .gap(px(1.))
+                    .gap(u(1.))
                     .child(self.more_menu(track.clone(), favourite))
-                    .child(control("lyrics", "quote.bubble", 15., has, open == Some(Panel::Lyrics)).on_click(panel(Panel::Lyrics)))
+                    .child(control("lyrics", "quote.bubble", 15., has_lyrics || open == Some(Panel::Lyrics), open == Some(Panel::Lyrics)).on_click(panel(Panel::Lyrics)))
                     .child(control("queue", "list.bullet", 15., true, open == Some(Panel::Queue)).on_click(panel(Panel::Queue)))
                     .child(control("mute", volume_icon, 14., true, false).on_click(on(Player::toggle_mute)))
-                    .child(div().w(px(84.)).child(self.slider(Knob::Volume, volume, cx))),
+                    .child(div().w(u(84.)).child(self.slider(Knob::Volume, volume, cx))),
             )
     }
 }

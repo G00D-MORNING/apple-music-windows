@@ -4,41 +4,67 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
-    app::{AppView, PANEL_W},
+    app::AppView,
     images,
     library::Page,
     player_bar::Panel,
-    ui::{DISPLAY_FONT, color, h_flex, icon, v_flex},
+    ui::{u, DISPLAY_FONT, color, h_flex, icon, v_flex},
 };
 
 impl AppView {
-    pub(crate) fn panel(&mut self, panel: Panel, cx: &mut Context<Self>) -> AnyElement {
+    /// The panel slides in and out (`closing`), and its left edge can be dragged to resize it.
+    pub(crate) fn panel(&mut self, panel: Panel, closing: bool, anim: usize, animate: bool, cx: &mut Context<Self>) -> AnyElement {
         let body = match panel {
             Panel::Lyrics => self.lyrics(cx),
             Panel::Queue => self.queue(cx),
         };
-        v_flex()
-            .w(px(PANEL_W))
+        let w = self.player.read(cx).settings.panel_width;
+        let edge = div()
+            .id("panel-edge")
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(px(6.))
+            .cursor(CursorStyle::ResizeLeftRight)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.panel_drag = true;
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let el = div()
+            .relative()
             .h_full()
             .flex_none()
-            .pt(px(46.))
+            .w(u(w))
+            .overflow_hidden()
             .bg(white().opacity(0.04))
             .border_l_1()
             .border_color(color::stroke())
-            .child(body)
-            .into_any_element()
+            // Fixed width inside, so the content slides instead of squeezing.
+            .child(v_flex().w(u(w)).h_full().pt(u(46.)).child(body))
+            .child(edge);
+        if !animate {
+            return el.into_any_element();
+        }
+        el.with_animation(("panel", anim), Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()), move |d, t| {
+            d.w(u(w * if closing { 1. - t } else { t }))
+        })
+        .into_any_element()
     }
 
     fn lyrics(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let player = self.player.read(cx);
         let time = player.time;
-        let Some(id) = player.current().and_then(|t| t.catalog_id.clone()) else {
-            return empty("Keine Lyrics verfügbar");
+        let Some(id) = player.current().filter(|t| t.lyrics).and_then(|t| t.catalog_id.clone()) else {
+            return no_lyrics();
         };
-        let lines = match self.library.read(cx).page(&format!("lyrics:{id}")).as_deref() {
+        let key = format!("lyrics:{id}");
+        let lines = match self.library.read(cx).page(&key).as_deref() {
             Some(Page::Lyrics(lines)) if !lines.is_empty() => lines.clone(),
-            Some(Page::Lyrics(_)) => return empty("Für diesen Titel gibt es keine Lyrics."),
-            _ => return empty("Lyrics werden geladen …"),
+            Some(Page::Lyrics(_)) => return no_lyrics(),
+            _ if self.library.read(cx).failed(&key) => return no_lyrics(),
+            _ => return crate::ui::loading(),
         };
         // Current line: the last one that has started (a small lead feels in sync, like Apple's).
         let current = lines.iter().rposition(|l| l.start <= time + 0.25);
@@ -52,7 +78,7 @@ impl AppView {
             .overflow_y_scroll()
             .track_scroll(&self.lyrics_scroll)
             .px_6()
-            .pb(px(140.))
+            .pb(u(140.))
             .gap_4()
             .children(lines.into_iter().enumerate().map(|(i, line)| {
                 let active = Some(i) == current;
@@ -61,8 +87,8 @@ impl AppView {
                     .id(("line", i))
                     .flex_none()
                     .font_family(DISPLAY_FONT)
-                    .text_size(px(22.))
-                    .line_height(px(28.))
+                    .text_size(u(22.))
+                    .line_height(u(28.))
                     .font_weight(FontWeight::BOLD)
                     .text_color(if active { white() } else { white().opacity(0.32) })
                     .cursor_pointer()
@@ -91,23 +117,23 @@ impl AppView {
                     .id(("q", at))
                     .group("q")
                     .flex_none()
-                    .h(px(48.))
+                    .h(u(48.))
                     .px_2()
                     .gap_3()
-                    .rounded(px(7.))
+                    .rounded(u(7.))
                     .hover(|s| s.bg(color::hover()))
-                    .child(div().size(px(36.)).flex_none().rounded(px(4.)).overflow_hidden().bg(color::hover()).when_some(art, |d, a| d.child(crate::ui::art(a, 4.))))
+                    .child(div().size(u(36.)).flex_none().rounded(u(4.)).overflow_hidden().bg(color::hover()).when_some(art, |d, a| d.child(crate::ui::art(a, 4.))))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .child(div().truncate().text_size(px(13.)).child(t.title.clone()))
-                            .child(div().truncate().text_size(px(12.)).text_color(color::text2()).child(t.artist.clone())),
+                            .child(div().truncate().text_size(u(13.)).child(t.title.clone()))
+                            .child(div().truncate().text_size(u(12.)).text_color(color::text2()).child(t.artist.clone())),
                     )
                     .child(
                         div()
                             .id(("rm", at))
-                            .size(px(26.))
+                            .size(u(26.))
                             .rounded_full()
                             .flex()
                             .items_center()
@@ -135,18 +161,18 @@ impl AppView {
             .size_full()
             .overflow_y_scroll()
             .px_3()
-            .pb(px(140.))
+            .pb(u(140.))
             .child(section("Als Nächstes"))
-            .when_some(station, |d, s| d.child(div().px_2().pb_2().text_size(px(12.)).text_color(color::text2()).child(format!("Sender: {}", s.name))))
-            .when(rows.is_empty(), |d| d.child(div().px_2().text_size(px(13.)).text_color(color::text3()).child("Keine weiteren Titel")))
+            .when_some(station, |d, s| d.child(div().px_2().pb_2().text_size(u(12.)).text_color(color::text2()).child(format!("Sender: {}", s.name))))
+            .when(rows.is_empty(), |d| d.child(div().px_2().text_size(u(13.)).text_color(color::text3()).child("Keine weiteren Titel")))
             .children(rows)
             .when(!history.is_empty(), |d| {
                 d.child(section("Verlauf")).children(history.into_iter().map(|t| {
                     v_flex()
                         .px_2()
                         .py_1()
-                        .child(div().truncate().text_size(px(13.)).text_color(color::text2()).child(t.title))
-                        .child(div().truncate().text_size(px(12.)).text_color(color::text3()).child(t.artist))
+                        .child(div().truncate().text_size(u(13.)).text_color(color::text2()).child(t.title))
+                        .child(div().truncate().text_size(u(12.)).text_color(color::text3()).child(t.artist))
                 }))
             })
             .into_any_element()
@@ -154,9 +180,24 @@ impl AppView {
 }
 
 fn section(title: &str) -> Div {
-    div().flex_none().px_2().pt_3().pb_2().text_size(px(15.)).font_weight(FontWeight::BOLD).child(title.to_string())
+    div().flex_none().px_2().pt_3().pb_2().text_size(u(15.)).font_weight(FontWeight::BOLD).child(title.to_string())
 }
 
+/// The web player's wording when a song has no lyrics.
+fn no_lyrics() -> AnyElement {
+    v_flex()
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_6()
+        .pb(u(120.))
+        .child(div().text_size(u(13.)).font_weight(FontWeight::BOLD).child("Kein Liedtext verfügbar"))
+        .child(div().text_center().text_size(u(12.)).text_color(color::text2()).child("Für diesen Titel ist kein Liedtext verfügbar."))
+        .into_any_element()
+}
+
+#[allow(dead_code)]
 fn empty(text: &str) -> AnyElement {
-    v_flex().size_full().items_center().justify_center().px_6().text_size(px(13.)).text_color(color::text3()).child(text.to_string()).into_any_element()
+    v_flex().size_full().items_center().justify_center().px_6().text_size(u(13.)).text_color(color::text3()).child(text.to_string()).into_any_element()
 }

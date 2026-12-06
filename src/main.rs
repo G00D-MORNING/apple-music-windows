@@ -12,6 +12,7 @@ mod panels;
 mod player;
 mod player_bar;
 mod settings;
+mod share;
 mod shelves;
 mod eq;
 mod dialogs;
@@ -70,7 +71,13 @@ fn save_bounds(window: &Window) {
 fn dark_theme(window: &mut Window, cx: &mut App) {
     // Dark only, like the macOS app this mirrors.
     Theme::change(ThemeMode::Dark, Some(window), cx);
-    Theme::global_mut(cx).font_family = ui::FONT.into();
+    let theme = Theme::global_mut(cx);
+    theme.font_family = ui::FONT.into();
+    // Menus and dialogs like the web player's: gray panel, faint rim, soft hover.
+    theme.popover = rgb(0x2a2a2b).into();
+    theme.border = white().opacity(0.1);
+    theme.accent = white().opacity(0.08);
+    theme.background = rgb(0x1f1f1f).into();
 }
 
 /// Release builds have no console: send `eprintln!` output to a log file instead, so problems
@@ -97,7 +104,7 @@ fn main() {
         if let Err(err) = cx.text_system().add_fonts(icons::fonts()) {
             eprintln!("fonts: {err:#}");
         }
-        app::bind_keys(cx);
+        app::bind_keys(cx, &settings::Settings::load().keys);
         let http = reqwest_client::ReqwestClient::user_agent(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
         )

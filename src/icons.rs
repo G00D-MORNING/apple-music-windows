@@ -6,6 +6,8 @@ use std::borrow::Cow;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::ui::u;
+
 /// SF Symbol name -> its private-use codepoint in SF Pro.
 const SYMBOLS: &[(&str, u32)] = &[
     ("magnifyingglass", 0x1002ab),
@@ -62,6 +64,8 @@ const SYMBOLS: &[(&str, u32)] = &[
     ("link", 0x100263),
     ("hand.thumbsdown", 0x100281),
     ("trash", 0x100211),
+    ("star.slash", 0x1002c7),
+    ("rectangle.stack.badge.plus", 0x1003f1),
 ];
 
 pub const SYMBOL_FONT: &str = "SF Pro Text";
@@ -79,8 +83,8 @@ pub fn icon(name: &str, size: f32) -> Div {
         .items_center()
         .justify_center()
         .font_family(SYMBOL_FONT)
-        .text_size(px(size))
-        .line_height(px(size * 1.2))
+        .text_size(u(size))
+        .line_height(u(size * 1.2))
         .when(cfg!(debug_assertions) && glyph == '?', |d| d.text_color(red()))
         .child(glyph.to_string())
 }
@@ -97,8 +101,6 @@ pub fn fonts() -> Vec<Cow<'static, [u8]>> {
         &include_bytes!("../assets/fonts/SF-Pro-Text-Medium.otf")[..],
         &include_bytes!("../assets/fonts/SF-Pro-Text-Semibold.otf")[..],
         &include_bytes!("../assets/fonts/SF-Pro-Text-Bold.otf")[..],
-        &include_bytes!("../assets/fonts/SF-Pro-Display-Regular.otf")[..],
-        &include_bytes!("../assets/fonts/SF-Pro-Display-Semibold.otf")[..],
         &include_bytes!("../assets/fonts/SF-Pro-Display-Bold.otf")[..],
     ]
     .into_iter()

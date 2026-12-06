@@ -40,6 +40,10 @@ pub struct Api {
 }
 
 impl Api {
+    pub fn http(&self) -> &Arc<dyn HttpClient> {
+        &self.http
+    }
+
     pub fn new(http: Arc<dyn HttpClient>, dev_token: String, user_token: String, storefront: String) -> Self {
         Self { http, dev_token, user_token, storefront }
     }
@@ -242,10 +246,18 @@ impl Item {
                 .unwrap_or_default()
                 .into(),
             artwork: artwork["url"].as_str().map(Into::into),
-            bg_color: artwork["bgColor"].as_str().or(catalog["artwork"]["bgColor"].as_str()).map(Into::into),
+            // The web player colors a page after the animated cover's first frame when there is one
+            // (Chill House: navy, though its artwork says black), else after the artwork.
+            bg_color: a["editorialVideo"]["motionDetailSquare"]["previewFrame"]["bgColor"]
+                .as_str()
+                .or(a["editorialVideo"]["motionSquareVideo1x1"]["previewFrame"]["bgColor"].as_str())
+                .or(artwork["bgColor"].as_str())
+                .or(catalog["artwork"]["bgColor"].as_str())
+                .map(Into::into),
             catalog_id: v["relationships"]["catalog"]["data"][0]["id"]
                 .as_str()
                 .or(a["playParams"]["catalogId"].as_str())
+                .or(a["playParams"]["globalId"].as_str())
                 .or_else(|| (!ty.starts_with("library-")).then(|| v["id"].as_str()).flatten())
                 .map(Into::into),
             can_edit: a["canEdit"].as_bool().unwrap_or(false),
@@ -296,6 +308,13 @@ pub struct Track {
     /// Release year, for "Album · 2018" subtitles.
     #[serde(default)]
     pub year: String,
+    /// Apple has lyrics for it (`hasLyrics`); unknown counts as yes.
+    #[serde(default = "yes")]
+    pub lyrics: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Track {
@@ -317,6 +336,7 @@ impl Track {
             explicit: a["contentRating"] == "explicit",
             number: a["trackNumber"].as_u64().unwrap_or(0) as u32,
             year: a["releaseDate"].as_str().and_then(|d| d.get(..4)).unwrap_or_default().into(),
+            lyrics: a["hasLyrics"].as_bool().unwrap_or(true),
         })
     }
 

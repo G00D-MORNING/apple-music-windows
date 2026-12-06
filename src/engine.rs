@@ -1,4 +1,4 @@
-//! Invisible WebView2 running MusicKit JS: the only thing that can play Apple Music's DRM streams.
+﻿//! Invisible WebView2 running MusicKit JS: the only thing that can play Apple Music's DRM streams.
 //! Rust sends commands via `evaluate_script`; the page reports back as JSON over the IPC channel.
 
 use std::borrow::Cow;
@@ -25,9 +25,9 @@ impl Engine {
             // Replaces wry's defaults, so they are repeated here. Autoplay: commands come from Rust, not a click.
             // The background/occlusion flags keep playback running while the app is minimized.
             .with_additional_browser_args(if cfg!(debug_assertions) {
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-background-media-suspend --disable-backgrounding-occluded-windows --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222"
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-background-media-suspend --disable-backgrounding-occluded-windows --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required --disable-gpu --disable-gpu-compositing --enable-low-end-device-mode --renderer-process-limit=1 --disable-extensions --disable-background-networking --remote-debugging-port=9222"
             } else {
-                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-background-media-suspend --disable-backgrounding-occluded-windows --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required"
+                "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-background-media-suspend --disable-backgrounding-occluded-windows --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required --disable-gpu --disable-gpu-compositing --enable-low-end-device-mode --renderer-process-limit=1 --disable-extensions --disable-background-networking"
             })
             .with_custom_protocol("amr".into(), |_, _| {
                 Response::builder()

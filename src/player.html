@@ -113,6 +113,7 @@ window.amr = {
   volume: guard('volume', async (v) => { music.volume = v; }),
   // When our queue runs out, MusicKit keeps playing similar music (the Mac app's ∞ Autoplay).
   autoplay: guard('autoplay', async (on) => { music.autoplayEnabled = on; }),
+  bitrate: guard('bitrate', async (b) => { music.bitrate = b; }),
   eq: guard('eq', async (gainsDb) => {
     const g = hookAudio();
     await g.ctx.resume();

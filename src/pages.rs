@@ -9,12 +9,12 @@ use gpui_kit::*;
 
 use crate::{
     api::{Item, Kind, Track},
-    app::{AppView, PANEL_W, Route, SIDEBAR_W},
+    app::{AppView, Route, SIDEBAR_W},
     images,
     library::{ArtistPage, Library, Page, Shelf},
     player::Player,
     shelves::{artwork_box, cover_card, cropped, fetch_px, result_card, section_title, shelf, song_columns},
-    ui::{DISPLAY_FONT, GAP, GUTTER, Grid, Tint, color, explicit, fmt_time, h_flex, icon, round_button, v_flex},
+    ui::{u, menu_item, DISPLAY_FONT, GAP, GUTTER, Grid, Tint, color, explicit, fmt_time, h_flex, icon, rim_button, round_button, v_flex},
 };
 
 const ROW_H: f32 = 54.;
@@ -94,8 +94,10 @@ pub enum RowMode {
 impl AppView {
     /// Shelf grid for the space the page has (window minus sidebar and side panel).
     pub(crate) fn grid(&self, window: &Window, cx: &App) -> Grid {
-        let panel = if self.panels.read(cx).open.is_some() { PANEL_W } else { 0. };
-        Grid::new(f32::from(window.viewport_size().width) - SIDEBAR_W - panel - 2. * GUTTER)
+        let s = &self.player.read(cx).settings;
+        let panel = if self.panels.read(cx).open.is_some() { s.panel_width } else { 0. };
+        // Window pixels to design units (the UI zoom), minus sidebar, panel and gutters.
+        Grid::new(f32::from(window.viewport_size().width) / s.zoom - SIDEBAR_W - panel - 2. * GUTTER)
     }
 
     fn ctx(&self, window: &Window, cx: &mut Context<Self>) -> Ctx {
@@ -177,7 +179,7 @@ impl AppView {
         let tracks = self.library.read(cx).tracks(id).map(|t| arrange(&t, self.sort));
         // Rows: header, tracks, footer, bottom spacer (keeps the last song clear of the player).
         let count = tracks.as_ref().map_or(0, |t| t.len()) + 3;
-        self.sync_list(id, count);
+        self.sync_list(&format!("{id}-{}", self.page_gen), count);
         let mut ctx = self.ctx(window, cx);
         ctx.playlist = (item.library && item.can_edit).then(|| item.id.clone());
         let in_library = item.library || self.library.read(cx).in_library(&item.id);
@@ -197,7 +199,7 @@ impl AppView {
                 return if failed {
                     retry_box(&ctx.app, &retry_id).into_any_element()
                 } else {
-                    div().px(px(GUTTER)).py_4().text_color(color::text2()).child("Lädt …").into_any_element()
+                    div().h(u(160.)).child(crate::ui::loading()).into_any_element()
                 };
             };
             match tracks.get(ix - 1) {
@@ -206,7 +208,7 @@ impl AppView {
                     track_row(ix - 1, track, mode, playing, tracks.clone(), &ctx, window, cx).into_any_element()
                 }
                 None if ix == tracks.len() + 1 => footer(&header.item, tracks).into_any_element(),
-                None => div().h(px(BOTTOM)).into_any_element(),
+                None => div().h(u(BOTTOM)).into_any_element(),
             }
         })
         .size_full()
@@ -226,17 +228,20 @@ impl AppView {
 
     fn shelves_page(&mut self, title: Option<String>, shelves: Vec<Shelf>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ctx = self.ctx(window, cx);
-        let body: Vec<AnyElement> = shelves.iter().enumerate().map(|(i, s)| shelf(i, s, &ctx, window, cx)).collect();
-        v_flex()
-            .id(SharedString::from(format!("shelves-{}", title.as_deref().unwrap_or("results"))))
-            .size_full()
-            .overflow_y_scroll()
-            .pt(px(if title.is_some() { 36. } else { TOP + 4. }))
-            .pb(px(BOTTOM))
-            .gap(px(40.))
-            .when_some(title, |d, t| d.child(page_title(t).px(px(GUTTER)).mb(px(-8.))))
-            .children(body)
-            .into_any_element()
+        let n = shelves.len();
+        self.sync_list(&format!("shelves-{}-{}", title.as_deref().unwrap_or("results"), self.page_gen), n + 2);
+        let shelves = Arc::new(shelves);
+        // Virtualized: only shelves on screen are laid out and load their artwork.
+        list(self.list.clone(), move |ix, window, cx| match ix {
+            0 => match &title {
+                Some(t) => page_title(t.clone()).px(u(GUTTER)).pt(u(36.)).pb(u(32.)).into_any_element(),
+                None => div().h(u(TOP + 4.)).into_any_element(),
+            },
+            i if i <= n => div().pb(u(40.)).child(shelf(i - 1, &shelves[i - 1], &ctx, window, cx)).into_any_element(),
+            _ => div().h(u(BOTTOM)).into_any_element(),
+        })
+        .size_full()
+        .into_any_element()
     }
 
     /// Library grids (Alben, Alle Playlists, Zuletzt hinzugefügt): covers filling the width.
@@ -249,22 +254,22 @@ impl AppView {
         // Virtualized rows: only visible covers are laid out and downloaded.
         // Rows must all be the same height (uniform_list measures the first), so the space above and
         // below is padding, not spacer rows.
-        uniform_list(key, rows, move |range, _, cx| {
+        uniform_list(SharedString::from(format!("{key}-{}", self.page_gen)), rows, move |range, _, cx| {
             range
                 .map(|r| {
                     h_flex()
                         .items_start()
-                        .px(px(GUTTER))
-                        .pb(px(28.))
-                        .gap(px(GAP))
+                        .px(u(GUTTER))
+                        .pb(u(28.))
+                        .gap(u(GAP))
                         .children(items.iter().skip(r * cols).take(cols).enumerate().map(|(i, item)| cover_card(&format!("grid-{}", r * cols + i), item, w, 6., true, &ctx, cx)))
                         .into_any_element()
                 })
                 .collect()
         })
         .size_full()
-        .pt(px(TOP))
-        .pb(px(BOTTOM))
+        .pt(u(TOP))
+        .pb(u(BOTTOM))
         .into_any_element()
     }
 
@@ -275,10 +280,10 @@ impl AppView {
         let count = tracks.len();
         v_flex()
             .size_full()
-            .pt(px(TOP))
+            .pt(u(TOP))
             .child(column_header(RowMode::Library, &ctx))
             .child(
-                uniform_list(key, count, move |range, window, cx| {
+                uniform_list(SharedString::from(format!("{key}-{}", self.page_gen)), count, move |range, window, cx| {
                     range
                         .filter_map(|i| tracks.get(i).map(|t| (i, t)))
                         .map(|(i, t)| {
@@ -288,7 +293,7 @@ impl AppView {
                         .collect()
                 })
                 .flex_1()
-                .pb(px(BOTTOM)),
+                .pb(u(BOTTOM)),
             )
             .into_any_element()
     }
@@ -305,22 +310,22 @@ impl AppView {
             .items_center()
             .justify_center()
             .gap_2()
-            .pb(px(BOTTOM))
+            .pb(u(BOTTOM))
             .child(icon("tv", 64.).text_color(color::text2()))
             .child(
                 v_flex()
                     .pt_3()
                     .items_center()
                     .font_family(DISPLAY_FONT)
-                    .text_size(px(22.))
-                    .line_height(px(26.))
+                    .text_size(u(22.))
+                    .line_height(u(26.))
                     .font_weight(FontWeight::BOLD)
                     .child("Musikvideos zu deiner")
                     .child("Mediathek hinzufügen"),
             )
-            .child(div().max_w(px(300.)).text_center().text_size(px(13.)).text_color(color::text2()).child("Entdecke Playlists mit neuen und beliebten Musikvideos und sammle deine Favoriten hier."))
+            .child(div().max_w(u(300.)).text_center().text_size(u(13.)).text_color(color::text2()).child("Entdecke Playlists mit neuen und beliebten Musikvideos und sammle deine Favoriten hier."))
             .child(
-                play_pill("discover-videos", "Musikvideos entdecken", None).mt_2().h(px(28.)).px_4().text_size(px(12.)).on_click(move |_, _, cx| {
+                play_pill("discover-videos", "Musikvideos entdecken", None).mt_2().h(u(28.)).px_4().text_size(u(12.)).on_click(move |_, _, cx| {
                     let _ = app.update(cx, |app, cx| app.navigate(Route::New, cx));
                 }),
             )
@@ -330,7 +335,7 @@ impl AppView {
     /// Library "Künstler": artist list on the left, the selected artist's albums on the right.
     fn artists_page(&mut self, artists: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(sel) = self.artist_sel.clone().filter(|id| artists.iter().any(|a| &a.id == id)).or_else(|| artists.first().map(|a| a.id.clone())) else {
-            return v_flex().pt(px(TOP + 24.)).child(hint("Noch keine Künstler:innen in deiner Mediathek.")).into_any_element();
+            return v_flex().pt(u(TOP + 24.)).child(hint("Noch keine Künstler:innen in deiner Mediathek.")).into_any_element();
         };
         let key = format!("libartist:{sel}");
         self.library.update(cx, |l, cx| l.load(&key, cx));
@@ -355,15 +360,15 @@ impl AppView {
                     h_flex()
                         .id(("lib-artist", i))
                         .w_full()
-                        .h(px(54.))
-                        .px(px(12.))
-                        .gap(px(12.))
+                        .h(u(54.))
+                        .px(u(12.))
+                        .gap(u(12.))
                         .border_b_1()
                         .border_color(color::stroke())
                         .when(a.id == selected, |d| d.bg(white().opacity(0.12)))
                         .when(a.id != selected, |d| d.hover(|s| s.bg(color::hover())))
                         .child(artwork_box(36., 36., 18., src))
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(a.name.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(a.name.clone()))
                         .on_click(move |_, _, cx| {
                             let _ = this.update(cx, |app, cx| {
                                 app.artist_sel = Some(id.clone());
@@ -374,9 +379,9 @@ impl AppView {
                 })
                 .collect()
         })
-        .w(px(ARTIST_LIST_W))
+        .w(u(ARTIST_LIST_W))
         .h_full()
-        .pb(px(BOTTOM));
+        .pb(u(BOTTOM));
 
         let name = artist.as_ref().map(|a| a.name.clone()).unwrap_or_default();
         let songs = match self.library.read(cx).page("lib:songs").as_deref() {
@@ -391,7 +396,7 @@ impl AppView {
             .map(|(r, chunk)| {
                 h_flex()
                     .items_start()
-                    .gap(px(GAP))
+                    .gap(u(GAP))
                     .children(chunk.iter().enumerate().map(|(i, item)| cover_card(&format!("artist-album-{}", r * cols + i), item, w, 6., true, &ctx, cx)))
                     .into_any_element()
             })
@@ -399,7 +404,7 @@ impl AppView {
         h_flex()
             .size_full()
             .items_start()
-            .pt(px(TOP))
+            .pt(u(TOP))
             .child(div().h_full().flex_none().border_r_1().border_color(color::stroke()).child(list_el))
             .child(
                 v_flex()
@@ -408,14 +413,14 @@ impl AppView {
                     .min_w_0()
                     .h_full()
                     .overflow_y_scroll()
-                    .px(px(GUTTER))
-                    .pb(px(BOTTOM))
+                    .px(u(GUTTER))
+                    .pb(u(BOTTOM))
                     .child(
                         h_flex()
                             .flex_none()
-                            .h(px(52.))
+                            .h(u(52.))
                             .gap_2()
-                            .mb(px(20.))
+                            .mb(u(20.))
                             .border_b_1()
                             .border_color(color::stroke())
                             .child(
@@ -424,7 +429,7 @@ impl AppView {
                                     .gap_2()
                                     .cursor_pointer()
                                     .hover(|s| s.opacity(0.8))
-                                    .child(div().font_family(DISPLAY_FONT).text_size(px(20.)).font_weight(FontWeight::BOLD).child(name))
+                                    .child(div().font_family(DISPLAY_FONT).text_size(u(20.)).font_weight(FontWeight::BOLD).child(name))
                                     .child(icon("chevron.right", 12.).text_color(color::text2()))
                                     .on_click(move |_, _, cx| {
                                         if let Some(a) = open.clone() {
@@ -436,7 +441,7 @@ impl AppView {
                             .child(round_button("artist-play-all", "play.fill", 30., 12.).on_click(move |_, _, cx| p1.update(cx, |p, cx| p.play(s1.clone(), 0, cx))))
                             .child(round_button("artist-shuffle-all", "shuffle", 30., 12.).on_click(move |_, _, cx| p2.update(cx, |p, cx| p.play_shuffled(s2.clone(), cx)))),
                     )
-                    .child(v_flex().gap(px(28.)).children(rows)),
+                    .child(v_flex().gap(u(28.)).children(rows)),
             )
             .into_any_element()
     }
@@ -454,9 +459,9 @@ impl AppView {
                 let s = s.clone();
                 self.shelves_page(None, s, window, cx)
             }
-            Some(Page::Shelves(_)) => v_flex().pt(px(TOP + 24.)).child(hint(&format!("Keine Ergebnisse für „{term}“"))).into_any_element(),
-            _ if self.library.read(cx).failed(&key) => v_flex().pt(px(TOP)).child(retry_box(&cx.entity().downgrade(), &key)).into_any_element(),
-            _ => v_flex().pt(px(TOP + 24.)).child(hint("Suche …")).into_any_element(),
+            Some(Page::Shelves(_)) => v_flex().pt(u(TOP + 24.)).child(hint(&format!("Keine Ergebnisse für „{term}“"))).into_any_element(),
+            _ if self.library.read(cx).failed(&key) => v_flex().pt(u(TOP)).child(retry_box(&cx.entity().downgrade(), &key)).into_any_element(),
+            _ => crate::ui::loading(),
         }
     }
 
@@ -480,25 +485,25 @@ impl AppView {
             .collect();
         let library = self.library.clone();
         v_flex()
-            .id("search-landing")
+            .id(SharedString::from(format!("search-landing-{}", self.page_gen)))
             .size_full()
             .overflow_y_scroll()
-            .pt(px(TOP + 20.))
-            .pb(px(BOTTOM))
-            .gap(px(40.))
+            .pt(u(TOP + 20.))
+            .pb(u(BOTTOM))
+            .gap(u(40.))
             .when(!history.terms.is_empty() || !history.items.is_empty(), |d| {
                 d.child(
                     v_flex()
                         .flex_none()
                         .child(
                             h_flex()
-                                .pr(px(GUTTER))
+                                .pr(u(GUTTER))
                                 .child(section_title("Zuletzt gesucht").flex_1())
                                 .child(
                                     div()
                                         .id("clear-history")
-                                        .pb(px(10.))
-                                        .text_size(px(15.))
+                                        .pb(u(10.))
+                                        .text_size(u(15.))
                                         .text_color(rgb(0xff453a))
                                         .cursor_pointer()
                                         .hover(|s| s.opacity(0.8))
@@ -506,12 +511,12 @@ impl AppView {
                                         .on_click(move |_, _, cx| library.update(cx, |l, cx| l.clear_history(cx))),
                                 ),
                         )
-                        .when(!recent.is_empty(), |d| d.child(div().px(px(GUTTER)).flex().flex_wrap().gap(px(GAP)).children(recent)))
-                        .child(div().px(px(GUTTER)).pt(px(14.)).flex().flex_wrap().gap_2().children(history.terms.iter().enumerate().map(|(i, term)| {
+                        .when(!recent.is_empty(), |d| d.child(div().px(u(GUTTER)).flex().flex_wrap().gap(u(GAP)).children(recent)))
+                        .child(div().px(u(GUTTER)).pt(u(14.)).flex().flex_wrap().gap_2().children(history.terms.iter().enumerate().map(|(i, term)| {
                             let (app, term) = (ctx.app.clone(), term.clone());
                             h_flex()
                                 .id(("term", i))
-                                .h(px(30.))
+                                .h(u(30.))
                                 .px_3()
                                 .gap_2()
                                 .rounded_full()
@@ -519,7 +524,7 @@ impl AppView {
                                 .border_color(color::raised_border())
                                 .hover(|s| s.bg(color::hover()))
                                 .cursor_pointer()
-                                .text_size(px(13.))
+                                .text_size(u(13.))
                                 .child(icon("magnifyingglass", 11.).text_color(color::text2()))
                                 .child(term.clone())
                                 .on_click(move |_, window, cx| {
@@ -532,7 +537,7 @@ impl AppView {
                 v_flex()
                     .flex_none()
                     .child(section_title("Kategorien durchsuchen"))
-                    .child(div().px(px(GUTTER)).flex().flex_wrap().gap(px(GAP)).children(tile_els)),
+                    .child(div().px(u(GUTTER)).flex().flex_wrap().gap(u(GAP)).children(tile_els)),
             )
             .into_any_element()
     }
@@ -562,34 +567,36 @@ impl AppView {
         let info = a.clone();
 
         v_flex()
-            .id(SharedString::from(format!("artist-{id}")))
+            .id(SharedString::from(format!("artist-{id}-{}", self.page_gen)))
             .size_full()
             .overflow_y_scroll()
-            .pb(px(BOTTOM))
+            .pb(u(BOTTOM))
             .child(
                 div()
                     .relative()
                     .flex_none()
                     .w_full()
-                    .h(px(hero_h))
+                    .h(u(hero_h))
                     .overflow_hidden()
                     .when_some(hero, |d, h| d.child(img(h).size_full().object_fit(ObjectFit::Cover)))
                     // Fade the photo into the page color, like Apple's hero.
                     .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(tint.main.opacity(0.0), 0.4), linear_color_stop(tint.main, 1.0))))
+                    // Darken the top so toolbar and window buttons stay visible on bright photos.
+                    .child(div().absolute().top_0().left_0().right_0().h(u(110.)).bg(linear_gradient(180., linear_color_stop(black().opacity(0.45), 0.), linear_color_stop(black().opacity(0.), 1.))))
                     .child(
                         v_flex()
                             .absolute()
                             .left_0()
                             .right_0()
-                            .bottom(px(24.))
+                            .bottom(u(24.))
                             .items_center()
-                            .gap(px(14.))
+                            .gap(u(14.))
                             .child(match logo {
-                                Some(l) => img(l).h(px(84.)).max_w(px(520.)).object_fit(ObjectFit::Contain).into_any_element(),
+                                Some(l) => img(l).h(u(84.)).max_w(u(520.)).object_fit(ObjectFit::Contain).into_any_element(),
                                 None => div()
                                     .font_family(DISPLAY_FONT)
-                                    .text_size(px(40.))
-                                    .line_height(px(46.))
+                                    .text_size(u(40.))
+                                    .line_height(u(46.))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(white())
                                     .child(a.name.clone())
@@ -597,14 +604,14 @@ impl AppView {
                             })
                             .child(
                                 h_flex()
-                                    .gap(px(16.))
-                                    .child(round_button("artist-info", "info", 36., 15.).bg(white().opacity(0.16)).on_click(move |_, window, cx| {
+                                    .gap(u(16.))
+                                    .child(rim_button("artist-info", "info", 36., 15.).on_click(move |_, window, cx| {
                                         crate::dialogs::artist_info(info.clone(), window, cx)
                                     }))
                                     .child(
                                         div()
                                             .id("artist-play")
-                                            .size(px(56.))
+                                            .size(u(56.))
                                             .rounded_full()
                                             .bg(white())
                                             .text_color(black())
@@ -617,8 +624,7 @@ impl AppView {
                                             .on_click(move |_, _, cx| p1.update(cx, |p, cx| p.play(t1.clone(), 0, cx))),
                                     )
                                     .child(
-                                        round_button("artist-star", if starred { "star.fill" } else { "star" }, 36., 15.)
-                                            .bg(white().opacity(0.16))
+                                        rim_button("artist-star", if starred { "star.fill" } else { "star" }, 36., 15.)
                                             .on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", catalog.clone(), cx))),
                                     ),
                             ),
@@ -627,15 +633,15 @@ impl AppView {
             .child(
                 h_flex()
                     .items_start()
-                    .px(px(GUTTER))
-                    .pt(px(16.))
-                    .gap(px(GAP))
+                    .px(u(GUTTER))
+                    .pt(u(16.))
+                    .gap(u(GAP))
                     .children(latest)
                     .when(!top_slice.is_empty(), |d| {
-                        d.child(v_flex().min_w_0().child(section_title("Top-Titel").px_0()).child(h_flex().items_start().gap(px(GAP)).children(top_cols)))
+                        d.child(v_flex().min_w_0().child(section_title("Top-Titel").px_0()).child(h_flex().items_start().gap(u(GAP)).children(top_cols)))
                     }),
             )
-            .child(v_flex().pt(px(40.)).gap(px(40.)).children(shelves))
+            .child(v_flex().pt(u(40.)).gap(u(40.)).children(shelves))
             .into_any_element()
     }
 }
@@ -648,29 +654,29 @@ fn latest_release(item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
     let (lib, add) = (ctx.library.clone(), item.clone());
     let added = ctx.library.read(cx).in_library(&item.id);
     v_flex()
-        .w(px(w))
+        .w(u(w))
         .flex_none()
         .child(section_title("Neuerscheinung").px_0())
         .child(
             h_flex()
                 .id("latest")
-                .gap(px(16.))
+                .gap(u(16.))
                 .cursor_pointer()
                 .child(artwork_box(size, size, 6., src).hover(|s| s.opacity(0.85)))
                 .child(
                     v_flex()
                         .min_w_0()
-                        .gap(px(2.))
-                        .child(div().text_size(px(11.)).text_color(color::text2()).child(short_date(&item.date).unwrap_or_default()))
+                        .gap(u(2.))
+                        .child(div().text_size(u(11.)).text_color(color::text2()).child(short_date(&item.date).unwrap_or_default()))
                         .child(
                             h_flex()
                                 .gap_1()
-                                .child(div().min_w_0().line_clamp(2).text_size(px(14.)).text_color(color::text()).child(item.name.clone()))
+                                .child(div().min_w_0().line_clamp(2).text_size(u(14.)).text_color(color::text()).child(item.name.clone()))
                                 .when(item.explicit, |d| d.child(explicit())),
                         )
-                        .when(item.count > 0, |d| d.child(div().text_size(px(13.)).text_color(color::text2()).child(format!("{} Titel", item.count))))
+                        .when(item.count > 0, |d| d.child(div().text_size(u(13.)).text_color(color::text2()).child(format!("{} Titel", item.count))))
                         .child(
-                            round_button("latest-add", if added { "checkmark" } else { "plus" }, 28., 12.).mt_2().bg(white().opacity(0.1)).on_click(move |_, _, cx| {
+                            rim_button("latest-add", if added { "checkmark" } else { "plus" }, 28., 12.).mt_2().on_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 lib.update(cx, |l, cx| l.add_to_library("albums", add.id.clone(), cx));
                             }),
@@ -688,11 +694,11 @@ fn latest_release(item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
 fn loading(title: &str) -> AnyElement {
     v_flex()
         .size_full()
-        .pt(px(if title.is_empty() { TOP + 12. } else { 36. }))
-        .px(px(GUTTER))
+        .pt(u(if title.is_empty() { TOP + 12. } else { 36. }))
+        .px(u(GUTTER))
         .gap_3()
         .when(!title.is_empty(), |d| d.child(page_title(title.to_string())))
-        .child(div().text_color(color::text3()).child("Lädt …"))
+        .child(div().flex_1().pb(u(BOTTOM)).child(crate::ui::loading()))
         .into_any_element()
 }
 
@@ -704,33 +710,33 @@ impl AppView {
         }
         v_flex()
             .size_full()
-            .pt(px(if title.is_empty() { TOP } else { 36. }))
-            .when(!title.is_empty(), |d| d.child(page_title(title.to_string()).px(px(GUTTER))))
+            .pt(u(if title.is_empty() { TOP } else { 36. }))
+            .when(!title.is_empty(), |d| d.child(page_title(title.to_string()).px(u(GUTTER))))
             .child(retry_box(&cx.entity().downgrade(), key))
             .into_any_element()
     }
 }
 
 fn hint(text: &str) -> AnyElement {
-    div().px(px(GUTTER)).text_size(px(14.)).text_color(color::text3()).child(text.to_string()).into_any_element()
+    div().px(u(GUTTER)).text_size(u(14.)).text_color(color::text3()).child(text.to_string()).into_any_element()
 }
 
 fn page_title(text: String) -> Div {
-    div().font_family(DISPLAY_FONT).text_size(px(34.)).line_height(px(41.)).font_weight(FontWeight::BOLD).text_color(color::text()).child(text)
+    div().font_family(DISPLAY_FONT).text_size(u(34.)).line_height(u(41.)).font_weight(FontWeight::BOLD).text_color(color::text()).child(text)
 }
 
 /// White pill with black label ("Wiedergabe").
 pub fn play_pill(id: &'static str, label: &'static str, symbol: Option<&'static str>) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .h(px(36.))
-        .px(px(18.))
-        .gap(px(6.))
+        .h(u(36.))
+        .px(u(18.))
+        .gap(u(6.))
         .justify_center()
         .rounded_full()
         .bg(white())
         .text_color(black())
-        .text_size(px(14.))
+        .text_size(u(14.))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
         .hover(|s| s.bg(white().opacity(0.88)))
@@ -776,11 +782,11 @@ fn play_item(ctx: &Ctx, item: &Item, how: How, cx: &mut App) {
 fn retry_box(app: &WeakEntity<AppView>, key: &str) -> impl IntoElement {
     let (app, key) = (app.clone(), key.to_string());
     v_flex()
-        .px(px(GUTTER))
+        .px(u(GUTTER))
         .py_6()
         .gap_3()
         .items_start()
-        .child(div().text_size(px(14.)).text_color(color::text2()).child("Konnte nicht geladen werden."))
+        .child(div().text_size(u(14.)).text_color(color::text2()).child("Konnte nicht geladen werden."))
         .child(
             div()
                 .id("retry")
@@ -790,7 +796,7 @@ fn retry_box(app: &WeakEntity<AppView>, key: &str) -> impl IntoElement {
                 .bg(white().opacity(0.12))
                 .hover(|s| s.bg(white().opacity(0.18)))
                 .cursor_pointer()
-                .text_size(px(13.))
+                .text_size(u(13.))
                 .child("Erneut versuchen")
                 .on_click(move |_, _, cx| {
                     let _ = app.update(cx, |app, cx| app.retry(&key, cx));
@@ -828,33 +834,33 @@ impl Header {
             .child(
                 h_flex()
                     .items_end()
-                    .px(px(GUTTER))
-                    .pt(px(TOP))
-                    .pb(px(40.))
-                    .gap(px(32.))
+                    .px(u(GUTTER))
+                    .pt(u(TOP))
+                    .pb(u(40.))
+                    .gap(u(32.))
                     .child(artwork_box(270., 270., 8., self.art.clone()).shadow_2xl())
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
-                            .h(px(270.))
+                            .h(u(270.))
                             .justify_end()
-                            .child(div().font_family(DISPLAY_FONT).text_size(px(26.)).line_height(px(31.)).font_weight(FontWeight::BOLD).line_clamp(2).child(item.name.clone()))
-                            .child(div().font_family(DISPLAY_FONT).text_size(px(26.)).line_height(px(31.)).text_color(color::text()).truncate().child(subtitle))
-                            .when(!meta.is_empty(), |d| d.child(div().pt(px(2.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text2()).child(meta)))
+                            .child(div().font_family(DISPLAY_FONT).text_size(u(26.)).line_height(u(31.)).font_weight(FontWeight::BOLD).line_clamp(2).child(item.name.clone()))
+                            .child(div().text_size(u(26.)).line_height(u(31.)).text_color(color::text()).truncate().child(subtitle))
+                            .when(!meta.is_empty(), |d| d.child(div().pt(u(2.)).text_size(u(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text2()).child(meta)))
                             .when(!item.description.is_empty(), |d| {
                                 let long = item.description.chars().count() > 160;
                                 d.child(
                                     v_flex()
-                                        .pt(px(18.))
-                                        .max_w(px(560.))
-                                        .child(div().text_size(px(12.)).line_height(px(17.)).text_color(color::text2()).line_clamp(3).child(item.description.clone()))
+                                        .pt(u(18.))
+                                        .max_w(u(560.))
+                                        .child(div().text_size(u(12.)).line_height(u(17.)).text_color(color::text2()).line_clamp(3).child(item.description.clone()))
                                         .when(long, |d| {
                                             d.child(
                                                 div()
                                                     .id("more-text")
-                                                    .pt(px(2.))
-                                                    .text_size(px(11.))
+                                                    .pt(u(2.))
+                                                    .text_size(u(11.))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(color::text())
                                                     .cursor_pointer()
@@ -867,13 +873,12 @@ impl Header {
                             })
                             .child(
                                 h_flex()
-                                    .pt(px(18.))
-                                    .gap(px(12.))
-                                    .child(round_button("hdr-shuffle", "shuffle", 36., 14.).bg(white().opacity(0.14)).on_click(go(How::Shuffle)))
+                                    .pt(u(18.))
+                                    .gap(u(12.))
+                                    .child(rim_button("hdr-shuffle", "shuffle", 36., 14.).on_click(go(How::Shuffle)))
                                     .child(play_pill("play-all", "Wiedergabe", Some("play.fill")).on_click(go(How::Play)))
                                     .child(
-                                        round_button("hdr-add", if self.in_library { "checkmark" } else { "plus" }, 36., 14.)
-                                            .bg(white().opacity(0.14))
+                                        rim_button("hdr-add", if self.in_library { "checkmark" } else { "plus" }, 36., 14.)
                                             .when(!self.in_library, |b| {
                                                 b.on_click(move |_, _, cx| {
                                                     let ty = if add.kind == Kind::Album { "albums" } else { "playlists" };
@@ -893,10 +898,10 @@ fn footer(item: &Item, tracks: &Arc<Vec<Track>>) -> impl IntoElement {
     let total: u64 = tracks.iter().map(|t| t.duration_ms).sum();
     let line = |t: String| div().child(t);
     v_flex()
-        .px(px(GUTTER + 6.))
-        .pt(px(24.))
-        .text_size(px(13.))
-        .line_height(px(18.))
+        .px(u(GUTTER + 6.))
+        .pt(u(24.))
+        .text_size(u(13.))
+        .line_height(u(18.))
         .text_color(color::text2())
         .when(item.kind == Kind::Album, |d| d.children(long_date(&item.date).map(line)))
         .child(line(count_line(tracks.len(), total)))
@@ -910,8 +915,8 @@ fn columns(mode: RowMode, title: impl IntoElement, artist: impl IntoElement, alb
         cols.push(div().w(relative(0.27)).flex_none().pl_4().truncate().child(artist));
         cols.push(div().w(relative(0.28)).flex_none().pl_4().truncate().child(album));
     }
-    cols.push(div().w(px(56.)).flex_none().text_right().child(time));
-    cols.push(div().w(px(40.)).flex_none().flex().justify_end().child(more));
+    cols.push(div().w(u(56.)).flex_none().text_right().child(time));
+    cols.push(div().w(u(40.)).flex_none().flex().justify_end().child(more));
     cols
 }
 
@@ -925,7 +930,7 @@ fn column_header(mode: RowMode, ctx: &Ctx) -> impl IntoElement {
             .gap_1()
             .cursor_pointer()
             .hover(|s| s.text_color(color::text()))
-            .when(active, |d| d.text_color(color::text()).child(text).child(div().text_size(px(8.)).child(if desc { "▼" } else { "▲" })))
+            .when(active, |d| d.text_color(color::text()).child(text).child(div().text_size(u(8.)).child(if desc { "▼" } else { "▲" })))
             .when(!active, |d| d.child(text))
             .on_click(move |_, _, cx| {
                 let _ = app.update(cx, |app, cx| app.cycle_sort(key, cx));
@@ -940,18 +945,19 @@ fn column_header(mode: RowMode, ctx: &Ctx) -> impl IntoElement {
         label("Länge", SortKey::Duration),
         div(),
     );
-    div().w_full().px(px(GUTTER)).child(
+    div().w_full().px(u(GUTTER)).child(
         h_flex()
             .w_full()
-            .h(px(28.))
-            .px(px(6.))
-            .text_size(px(11.))
+            .h(u(28.))
+            .px(u(6.))
+            .text_size(u(11.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(color::text2())
             .border_b_1()
             .border_color(color::stroke())
             // Album lists show only the line, like the web player.
-            .when(mode != RowMode::Album, |d| d.children(cols)),
+            // Album lists show only the line; others divide their column titles like the web.
+            .when(mode != RowMode::Album, |d| d.children(cols.into_iter().enumerate().map(|(i, c)| if (1..=3).contains(&i) { c.border_l_1().border_color(color::stroke()) } else { c }))),
     )
 }
 
@@ -961,9 +967,9 @@ pub fn track_row(ix: usize, track: &Track, mode: RowMode, playing: bool, tracks:
     let title_color = if playing { color::accent() } else { color::text() };
     let leading = match mode {
         RowMode::Album => div()
-            .w(px(32.))
+            .w(u(32.))
             .flex_none()
-            .text_size(px(13.))
+            .text_size(u(13.))
             .text_color(if playing { color::accent() } else { color::text2() })
             .child(if playing { icon("speaker.2.fill", 12.).into_any_element() } else { (if track.number > 0 { track.number as usize } else { ix + 1 }).to_string().into_any_element() })
             .into_any_element(),
@@ -974,9 +980,9 @@ pub fn track_row(ix: usize, track: &Track, mode: RowMode, playing: bool, tracks:
         }
     };
     let title = h_flex()
-        .gap(px(12.))
+        .gap(u(12.))
         .child(leading)
-        .child(div().min_w_0().truncate().text_size(px(13.)).text_color(title_color).child(track.title.clone()))
+        .child(div().min_w_0().truncate().text_size(u(13.)).text_color(title_color).child(track.title.clone()))
         .when(track.explicit, |d| d.child(explicit()));
     let group = SharedString::from(format!("row-{ix}"));
     let (mt, mc) = (track.clone(), ctx.clone());
@@ -985,21 +991,19 @@ pub fn track_row(ix: usize, track: &Track, mode: RowMode, playing: bool, tracks:
         .child(crate::player_bar::more_button(("row-more", ix)).dropdown_menu(move |menu, window, cx| track_menu(menu, &mt, &mc, window, cx)));
     let cols = columns(mode, title, track.artist.clone(), track.album.clone(), fmt_time(track.duration_ms as f64 / 1000.0), more);
     let (menu_track, menu_ctx) = (track.clone(), ctx.clone());
-    v_flex().w_full().px(px(GUTTER)).child(
+    v_flex().w_full().px(u(GUTTER)).child(
         h_flex()
             .id(("row", ix))
             .group(group)
             .relative()
             .w_full()
-            .h(px(if mode == RowMode::Library { SONG_ROW_H } else { ROW_H }))
-            .px(px(6.))
-            .rounded(px(6.))
-            .border_b_1()
-            .border_color(color::stroke())
+            .h(u(if mode == RowMode::Library { SONG_ROW_H } else { ROW_H }))
+            .px(u(6.))
+            .rounded(u(6.))
             .hover(|s| s.bg(color::hover()))
             .when(playing, |d| d.bg(color::hover()))
-            .when(fav, |d| d.child(div().absolute().left(px(-18.)).text_color(rgb(0xfed70d)).child(icon("star.fill", 9.))))
-            .children(cols.into_iter().enumerate().map(|(i, c)| if i == 0 { c } else { c.text_size(px(13.)).text_color(color::text2()) }))
+            .when(fav, |d| d.child(div().absolute().left(u(-18.)).text_color(rgb(0xfed70d)).child(icon("star.fill", 9.))))
+            .children(cols.into_iter().enumerate().map(|(i, c)| if i == 0 { c } else { c.text_size(u(13.)).text_color(color::text2()) }))
             // Double click plays from this song on, like Apple Music and every Windows player.
             .on_click(move |e, _, cx| {
                 if e.click_count() >= 2 {
@@ -1008,6 +1012,8 @@ pub fn track_row(ix: usize, track: &Track, mode: RowMode, playing: bool, tracks:
             })
             .context_menu(move |menu, window, cx| track_menu(menu, &menu_track, &menu_ctx, window, cx)),
     )
+    // A straight line under the rounded row (a border would curve up at its corners).
+    .child(div().mx(u(6.)).h(px(1.)).bg(color::stroke()))
 }
 
 /// Songs a menu entry acts on: handed to the callback once known (a playlist may load first).
@@ -1041,9 +1047,15 @@ fn add_to_playlist_submenu(menu: PopupMenu, ctx: &Ctx, songs: Songs, window: &mu
     })
 }
 
-fn copy_link(menu: PopupMenu, link: Option<String>) -> PopupMenu {
+/// "Teilen" (Windows share sheet) and "Link kopieren" for anything with a music.apple.com link.
+fn copy_link(menu: PopupMenu, link: Option<String>, title: &str) -> PopupMenu {
     match link {
-        Some(url) => menu.separator().item(PopupMenuItem::new("Link kopieren").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone())))),
+        Some(url) => {
+            let (shared, title) = (url.clone(), title.to_string());
+            menu.separator()
+                .item(menu_item("Teilen", "square.and.arrow.up").on_click(move |_, window, _| crate::share::share(window, &title, &shared)))
+                .item(menu_item("Link kopieren", "link").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))))
+        }
         None => menu,
     }
 }
@@ -1057,16 +1069,16 @@ pub fn track_menu(menu: PopupMenu, track: &Track, ctx: &Ctx, window: &mut Window
     let t = track.clone();
     let (p1, p2, t1, t2) = (ctx.player.clone(), ctx.player.clone(), t.clone(), t.clone());
     let menu = menu
-        .item(PopupMenuItem::new("Als Nächstes spielen").on_click(move |_, _, cx| p1.update(cx, |p, cx| p.play_next(vec![t1.clone()], cx))))
-        .item(PopupMenuItem::new("Zuletzt spielen").on_click(move |_, _, cx| p2.update(cx, |p, cx| p.play_later(vec![t2.clone()], cx))))
+        .item(menu_item("Nächster Titel", "list.bullet").on_click(move |_, _, cx| p1.update(cx, |p, cx| p.play_next(vec![t1.clone()], cx))))
+        .item(menu_item("Zuletzt wiedergeben", "list.bullet").on_click(move |_, _, cx| p2.update(cx, |p, cx| p.play_later(vec![t2.clone()], cx))))
         .separator()
         .when(!in_library && t.catalog_id.is_some(), |m| {
             let (lib, id) = (ctx.library.clone(), t.catalog_id.clone().unwrap_or_default());
-            m.item(PopupMenuItem::new("Zur Mediathek hinzufügen").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.add_to_library("songs", id.clone(), cx))))
+            m.item(menu_item("Zur Mediathek hinzufügen", "plus").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.add_to_library("songs", id.clone(), cx))))
         })
         .when(in_library, |m| {
             let (lib, song) = (ctx.library.clone(), t.clone());
-            m.item(PopupMenuItem::new("Aus Mediathek löschen").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.delete_song(&song, cx))))
+            m.item(menu_item("Aus Mediathek löschen", "trash").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.delete_song(&song, cx))))
         });
     let song = t.clone();
     let menu = add_to_playlist_submenu(menu, ctx, Rc::new(move |_, cx, f| f(vec![song.clone()], cx)), window, cx);
@@ -1074,29 +1086,29 @@ pub fn track_menu(menu: PopupMenu, track: &Track, ctx: &Ctx, window: &mut Window
         .when_some(t.catalog_id.clone(), |m, id| {
             let station = Item { id: format!("ra.{id}"), kind: Kind::Station, name: format!("{} (Sender)", t.title), artwork: t.artwork.clone(), ..Default::default() };
             let player = ctx.player.clone();
-            m.item(PopupMenuItem::new("Sender erstellen").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(station.clone(), cx))))
+            m.item(menu_item("Sender erstellen", "dot.radiowaves.left.and.right").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(station.clone(), cx))))
         })
         .item({
             let (lib, song) = (ctx.library.clone(), t.clone());
-            PopupMenuItem::new(if fav { "Favoriten widerrufen" } else { "Favorit:in" }).on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&song, !fav, cx)))
+            menu_item(if fav { "Favoriten widerrufen" } else { "Favorit:in" }, if fav { "star.slash" } else { "star" }).on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&song, !fav, cx)))
         })
         .when_some(t.catalog_id.clone(), |m, id| {
             let lib = ctx.library.clone();
-            m.item(PopupMenuItem::new("Weniger vorschlagen").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.dislike("songs", id.clone(), cx))))
+            m.item(menu_item("Weniger vorschlagen", "hand.thumbsdown").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.dislike("songs", id.clone(), cx))))
         })
         .when_some(ctx.playlist.clone(), |m, pl| {
             let (lib, song) = (ctx.library.clone(), t.clone());
-            m.item(PopupMenuItem::new("Aus Playlist entfernen").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.remove_from_playlist(pl.clone(), &song, cx))))
+            m.item(menu_item("Aus Playlist entfernen", "minus.circle").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.remove_from_playlist(pl.clone(), &song, cx))))
         });
-    copy_link(menu, link)
+    copy_link(menu, link, &t.title)
         .separator()
         .item({
             let (lib, app, song) = (ctx.library.clone(), ctx.app.clone(), t.clone());
-            PopupMenuItem::new("Zum/zur Künstler:in").on_click(move |_, _, cx| go_to(&lib, &app, &song, true, cx))
+            menu_item("Zum/zur Künstler:in", "music.mic").on_click(move |_, _, cx| go_to(&lib, &app, &song, true, cx))
         })
         .item({
             let (lib, app, song) = (ctx.library.clone(), ctx.app.clone(), t.clone());
-            PopupMenuItem::new("Zum Album").on_click(move |_, _, cx| go_to(&lib, &app, &song, false, cx))
+            menu_item("Zum Album", "square.stack").on_click(move |_, _, cx| go_to(&lib, &app, &song, false, cx))
         })
 }
 
@@ -1117,16 +1129,16 @@ pub fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, c
     let link = ctx.library.read(cx).item_url(item);
     match item.kind {
         Kind::Station => {
-            let (player, item) = (ctx.player.clone(), item.clone());
-            copy_link(menu.item(PopupMenuItem::new("Sender starten").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(item.clone(), cx)))), link)
+            let (player, item, name) = (ctx.player.clone(), item.clone(), item.name.clone());
+            copy_link(menu.item(menu_item("Sender starten", "dot.radiowaves.left.and.right").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(item.clone(), cx)))), link, &name)
         }
         Kind::Artist => {
             let (lib, id) = (ctx.library.clone(), item.catalog_id.clone().unwrap_or_else(|| item.id.clone()));
-            copy_link(menu.item(PopupMenuItem::new("Favorit:in").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", id.clone(), cx)))), link)
+            copy_link(menu.item(menu_item("Favorit:in", "star").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", id.clone(), cx)))), link, &item.name)
         }
         Kind::Song => {
             let (player, it) = (ctx.player.clone(), item.clone());
-            menu.item(PopupMenuItem::new("Wiedergabe").on_click(move |_, _, cx| {
+            menu.item(menu_item("Wiedergabe", "play").on_click(move |_, _, cx| {
                 let t = Track { id: it.id.clone(), catalog_id: it.catalog_id.clone(), title: it.name.clone(), artist: it.subtitle.clone(), artwork: it.artwork.clone(), ..Default::default() };
                 player.update(cx, |p, cx| p.play(Arc::new(vec![t]), 0, cx));
             }))
@@ -1137,13 +1149,13 @@ pub fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, c
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| play_item(&ctx, &item, how, cx)
             };
             let menu = menu
-                .item(PopupMenuItem::new("Wiedergabe").on_click(play(How::Play)))
-                .item(PopupMenuItem::new("Zufällige Wiedergabe").on_click(play(How::Shuffle)))
+                .item(menu_item("Wiedergabe", "play").on_click(play(How::Play)))
+                .item(menu_item("Zufällige Wiedergabe", "shuffle").on_click(play(How::Shuffle)))
                 .separator()
-                .item(PopupMenuItem::new("Als Nächstes spielen").on_click(play(How::Next)))
-                .item(PopupMenuItem::new("Zuletzt spielen").on_click(play(How::Later)))
+                .item(menu_item("Nächster Titel", "list.bullet").on_click(play(How::Next)))
+                .item(menu_item("Zuletzt wiedergeben", "list.bullet").on_click(play(How::Later)))
                 .separator();
-            copy_link(collection_items(menu, item, ctx, window, cx), link)
+            copy_link(collection_items(menu, item, ctx, window, cx), link, &item.name)
         }
         _ => menu,
     }
@@ -1155,7 +1167,7 @@ fn collection_items(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window
         menu
     } else {
         let (lib, it) = (ctx.library.clone(), item.clone());
-        menu.item(PopupMenuItem::new("Zur Mediathek hinzufügen").on_click(move |_, _, cx| {
+        menu.item(menu_item("Zur Mediathek hinzufügen", "plus").on_click(move |_, _, cx| {
             let ty = if it.kind == Kind::Album { "albums" } else { "playlists" };
             lib.update(cx, |l, cx| l.add_to_library(ty, it.id.clone(), cx));
         }))
@@ -1170,8 +1182,8 @@ fn collection_items(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window
     let menu = match catalog {
         Some(id) => {
             let (lib1, lib2, id2) = (ctx.library.clone(), ctx.library.clone(), id.clone());
-            menu.item(PopupMenuItem::new("Favorit:in").on_click(move |_, _, cx| lib1.update(cx, |l, cx| l.favourite_item(ty, id.clone(), cx))))
-                .item(PopupMenuItem::new("Weniger vorschlagen").on_click(move |_, _, cx| lib2.update(cx, |l, cx| l.dislike(ty, id2.clone(), cx))))
+            menu.item(menu_item("Favorit:in", "star").on_click(move |_, _, cx| lib1.update(cx, |l, cx| l.favourite_item(ty, id.clone(), cx))))
+                .item(menu_item("Weniger vorschlagen", "hand.thumbsdown").on_click(move |_, _, cx| lib2.update(cx, |l, cx| l.dislike(ty, id2.clone(), cx))))
         }
         None => menu,
     };
@@ -1185,7 +1197,7 @@ fn collection_items(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window
 /// The toolbar "…" menu of a playlist/album page.
 pub fn collection_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let link = ctx.library.read(cx).item_url(item);
-    copy_link(collection_items(menu, item, ctx, window, cx), link)
+    copy_link(collection_items(menu, item, ctx, window, cx), link, &item.name)
 }
 
 /// "Rename …" / "Delete …" for an editable library playlist (header menu and sidebar).
@@ -1216,16 +1228,16 @@ fn category_tile(i: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> impl
     div()
         .id(("category", i))
         .relative()
-        .w(px(w))
-        .h(px(h))
+        .w(u(w))
+        .h(u(h))
         .flex_none()
-        .rounded(px(10.))
+        .rounded(u(10.))
         .bg(bg)
         .cursor_pointer()
         .hover(|s| s.opacity(0.88))
-        .when_some(src, |d, a| d.child(img(a).size_full().rounded(px(10.)).object_fit(ObjectFit::Cover)))
-        .child(div().absolute().inset_0().rounded(px(10.)).border_1().border_color(white().opacity(0.12)))
-        .child(div().absolute().left(px(13.)).bottom(px(11.)).right(px(13.)).truncate().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(white()).child(name))
+        .when_some(src, |d, a| d.child(img(a).size_full().rounded(u(10.)).object_fit(ObjectFit::Cover)))
+        .child(div().absolute().inset_0().rounded(u(10.)).border_1().border_color(white().opacity(0.12)))
+        .child(div().absolute().left(u(13.)).bottom(u(11.)).right(u(13.)).truncate().text_size(u(15.)).font_weight(FontWeight::BOLD).text_color(white()).child(name))
         .on_click(move |_, _, cx| {
             let _ = app.update(cx, |app, cx| app.navigate(Route::Category { id: id.clone(), name: title.clone() }, cx));
         })

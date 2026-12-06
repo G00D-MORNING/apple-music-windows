@@ -108,6 +108,7 @@ impl Player {
                 }
                 self.call("volume", &[json!(self.volume)]);
                 self.call("autoplay", &[json!(self.settings.autoplay)]);
+                self.call("bitrate", &[json!(if self.settings.high_quality { 256 } else { 64 })]);
             }
             Some("state") => {
                 self.state = s("state");
@@ -408,6 +409,14 @@ impl Player {
             self.eq_applied = true;
             self.call("eq", &[json!(self.settings.active_eq())]);
         }
+        cx.notify();
+    }
+
+    /// 256 or 64 kbit/s streams.
+    pub fn set_quality(&mut self, high: bool, cx: &mut Context<Self>) {
+        self.settings.high_quality = high;
+        self.settings.save();
+        self.call("bitrate", &[json!(if high { 256 } else { 64 })]);
         cx.notify();
     }
 
