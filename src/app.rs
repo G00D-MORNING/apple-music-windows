@@ -1,17 +1,19 @@
-//! Main window, laid out like Apple Music for macOS: sidebar, content page, side panel, floating
-//! player pill. Page contents live in `pages.rs`, the side panels in `panels.rs`.
+//! Main window, laid out like Apple Music (web / macOS): sidebar, content page, side panel,
+//! floating player pill. Page contents live in `pages.rs`, the side panels in `panels.rs`.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::{
-    api::{Api, Item, Kind},
+    api::{Api, Item, Kind, Track},
     images,
     library::{Library, Page},
+    pages::SortKey,
     player::{Player, PlayerEvent},
     player_bar::{Panel, Panels, PlayerBar},
     token,
@@ -21,8 +23,10 @@ use crate::{
 actions!(amr, [TogglePlay, NextTrack, PreviousTrack, VolumeUp, VolumeDown, FocusSearch, GoBack]);
 
 pub const CONTEXT: &str = "AppView";
-const SIDEBAR_W: f32 = 240.;
+pub const SIDEBAR_W: f32 = 240.;
 pub const PANEL_W: f32 = 330.;
+/// Space the window buttons take at the top right.
+const CAPTION_W: f32 = 138.;
 
 pub fn bind_keys(cx: &mut App) {
     // Not while typing in a text field (the search box handles its own keys).
@@ -55,7 +59,7 @@ pub enum Route {
     Collection(String),
     /// Catalog artist page.
     Artist(String),
-    /// A "Browse Categories" tile from the search page.
+    /// A category (search tile, Spotlight banner, curator).
     Category { id: String, name: String },
 }
 
@@ -77,6 +81,19 @@ impl Route {
             _ => return None,
         })
     }
+
+    /// Library pages show their name centered in the toolbar, like the web player.
+    fn toolbar_title(&self) -> Option<&'static str> {
+        Some(match self {
+            Route::Albums => "Alben",
+            Route::Artists => "Künstler",
+            Route::Songs => "Titel",
+            Route::MusicVideos => "Musikvideos",
+            Route::AllPlaylists => "Alle Playlists",
+            Route::RecentlyAdded => "Zuletzt hinzugefügt",
+            _ => return None,
+        })
+    }
 }
 
 pub struct AppView {
@@ -89,9 +106,12 @@ pub struct AppView {
     pins_open: bool,
     pub(crate) search: Entity<InputState>,
     pub(crate) search_term: String,
-    /// "Find in Playlist" field and column sort of list pages.
-    pub(crate) filter: Entity<InputState>,
-    pub(crate) sort: (crate::pages::SortKey, bool),
+    /// Search "Deine Mediathek" instead of Apple Music.
+    pub(crate) search_library: bool,
+    /// Column sort of list pages.
+    pub(crate) sort: (SortKey, bool),
+    /// Selected artist on the library's "Künstler" page.
+    pub(crate) artist_sel: Option<String>,
     search_debounce: Option<Task<()>>,
     /// Track list of the open collection; recreated per page so each opens at the top.
     pub(crate) list: ListState,
@@ -111,9 +131,7 @@ impl AppView {
         let panels = cx.new(|_| Panels { open: None });
         let app = cx.entity().downgrade();
         let bar = cx.new(|cx| PlayerBar::new(player.clone(), panels.clone(), library.clone(), app, cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Künstler:innen, Titel, Texte und mehr"));
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Suchen"));
-        cx.observe(&filter, |_, _, cx| cx.notify()).detach();
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Suchen"));
 
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe(&panels, |this, _, cx| {
@@ -151,9 +169,20 @@ impl AppView {
                     "collection" => Route::Collection(s("id")),
                     "category" => Route::Category { id: s("id"), name: s("name") },
                     "artist" => Route::Artist(s("id")),
+                    "new" => Route::New,
+                    "radio" => Route::Radio,
+                    "albums" => Route::Albums,
+                    "artists" => Route::Artists,
+                    "songs" => Route::Songs,
                     _ => Route::Home,
                 };
                 this.navigate(route, cx);
+                if v["panel"] == "queue" {
+                    this.panels.update(cx, |p, cx| {
+                        p.open = Some(Panel::Queue);
+                        cx.notify();
+                    });
+                }
                 if v["term"].is_string() {
                     let (app, window, term) = (cx.entity(), this.window, s("term"));
                     cx.defer(move |cx| {
@@ -169,14 +198,15 @@ impl AppView {
                 if matches!(event, InputEvent::PressEnter { .. }) && !term.is_empty() {
                     this.library.update(cx, |lib, _| lib.record_search(&term));
                 }
+                if this.route != Route::Search {
+                    this.navigate(Route::Search, cx);
+                }
                 this.search_debounce = Some(cx.spawn(async move |this, cx| {
                     // Wait for a typing pause so each keystroke doesn't fire a request.
                     cx.background_executor().timer(Duration::from_millis(220)).await;
                     let _ = this.update(cx, |this, cx| {
                         this.search_term = term.clone();
-                        if !term.is_empty() {
-                            this.library.update(cx, |lib, cx| lib.load(&format!("search:{term}"), cx));
-                        }
+                        this.load_search(cx);
                         cx.notify();
                     });
                 }));
@@ -209,8 +239,9 @@ impl AppView {
             pins_open: true,
             search,
             search_term: String::new(),
-            filter,
-            sort: (crate::pages::SortKey::Default, false),
+            search_library: false,
+            sort: (SortKey::Default, false),
+            artist_sel: None,
             search_debounce: None,
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             list_key: (String::new(), 0),
@@ -228,7 +259,7 @@ impl AppView {
         if route == self.route {
             return;
         }
-        self.reset_list_tools(cx);
+        self.sort = (SortKey::Default, false);
         if route == Route::Search {
             // Like the Mac app: going to Search puts the cursor in the search field.
             let (search, window) = (self.search.clone(), self.window);
@@ -241,24 +272,34 @@ impl AppView {
         cx.notify();
     }
 
+    /// Page key of the current search ("Apple Music" or "Deine Mediathek").
+    pub(crate) fn search_key(&self) -> String {
+        format!("{}:{}", if self.search_library { "libsearch" } else { "search" }, self.search_term)
+    }
+
+    fn load_search(&mut self, cx: &mut Context<Self>) {
+        if !self.search_term.is_empty() {
+            let key = self.search_key();
+            self.library.update(cx, |lib, cx| lib.load(&key, cx));
+        }
+    }
+
     /// Search for a term as if it was typed (history chips; setting the field's text by code
     /// doesn't fire its change event).
     pub(crate) fn search_for(&mut self, term: String, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.set_value(term.clone(), window, cx));
         self.search_term = term.clone();
         if !term.is_empty() {
-            self.library.update(cx, |lib, cx| {
-                lib.record_search(&term);
-                lib.load(&format!("search:{term}"), cx);
-            });
+            self.library.update(cx, |lib, _| lib.record_search(&term));
         }
+        self.load_search(cx);
         cx.notify();
     }
 
     /// "Try again" after a failed fetch.
     pub(crate) fn retry(&mut self, key: &str, cx: &mut Context<Self>) {
         self.library.update(cx, |lib, _| lib.retry(key));
-        if key.starts_with("search:") {
+        if key.contains("search:") || key.starts_with("libartist:") {
             let key = key.to_string();
             self.library.update(cx, |lib, cx| lib.load(&key, cx));
         } else {
@@ -269,29 +310,15 @@ impl AppView {
 
     fn back(&mut self, cx: &mut Context<Self>) {
         if let Some(route) = self.history.pop() {
-            self.reset_list_tools(cx);
+            self.sort = (SortKey::Default, false);
             self.route = route;
             self.load_route(cx);
             cx.notify();
         }
     }
 
-    /// Each page starts unfiltered and in its own order.
-    fn reset_list_tools(&mut self, cx: &mut Context<Self>) {
-        self.sort = (crate::pages::SortKey::Default, false);
-        if self.filter.read(cx).value().is_empty() {
-            return;
-        }
-        // Setting an input's text needs the window, which is busy while a click is handled.
-        let (filter, window) = (self.filter.clone(), self.window);
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| filter.update(cx, |f, cx| f.set_value("", window, cx)));
-        });
-    }
-
     /// Column header click: ascending, then descending, then back to the list's own order.
-    pub(crate) fn cycle_sort(&mut self, key: crate::pages::SortKey, cx: &mut Context<Self>) {
-        use crate::pages::SortKey;
+    pub(crate) fn cycle_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
         self.sort = match self.sort {
             (k, false) if k == key => (key, true),
             (k, true) if k == key => (SortKey::Default, false),
@@ -312,7 +339,8 @@ impl AppView {
         });
     }
 
-    /// Open whatever a card shows: playlists/albums get their page, artists theirs, stations play.
+    /// Open whatever a card shows: playlists/albums get their page, artists theirs, stations and
+    /// songs play, categories open.
     pub(crate) fn open_item(&mut self, item: &Item, cx: &mut Context<Self>) {
         let from_search = (self.route == Route::Search && !self.search_term.is_empty()).then(|| self.search_term.clone());
         self.library.update(cx, |lib, _| {
@@ -330,7 +358,12 @@ impl AppView {
                 self.navigate(Route::Artist(id), cx)
             }
             Kind::Station => self.player.update(cx, |p, cx| p.play_station(item.clone(), cx)),
-            _ => {}
+            Kind::Song => {
+                let t = Track { id: item.id.clone(), catalog_id: item.catalog_id.clone(), title: item.name.clone(), artist: item.subtitle.clone(), artwork: item.artwork.clone(), ..Default::default() };
+                self.player.update(cx, |p, cx| p.play(Arc::new(vec![t]), 0, cx));
+            }
+            Kind::Curator => self.navigate(Route::Category { id: item.id.clone(), name: item.name.clone() }, cx),
+            Kind::Other => {}
         }
     }
 
@@ -342,20 +375,19 @@ impl AppView {
         self.library.update(cx, |lib, cx| lib.load(&format!("lyrics:{id}"), cx));
     }
 
-    /// Window colors for the open page (artwork color on album/playlist/artist pages).
+    /// Window colors for the open page: Apple's own color of the artwork, like the web player.
     fn tint(&self, cx: &mut Context<Self>) -> Tint {
-        let base = match &self.route {
+        match &self.route {
             Route::Collection(id) => {
-                let item = self.library.read(cx).find(id).cloned();
-                item.and_then(|i| i.bg_color.as_deref().and_then(hex).or_else(|| images::tint(i.artwork.as_deref()?, cx)))
+                let color = self.library.read(cx).find(id).and_then(|i| i.bg_color.as_deref().and_then(hex));
+                color.map(Tint::from_artwork).unwrap_or_else(Tint::neutral)
             }
             Route::Artist(id) => match self.library.read(cx).page(&format!("artist:{id}")).as_deref() {
-                Some(Page::Artist(a)) => a.hero_color.as_deref().and_then(hex),
-                _ => None,
+                Some(Page::Artist(a)) => a.hero_color.as_deref().and_then(hex).map(Tint::from_artwork).unwrap_or_else(Tint::artist),
+                _ => Tint::artist(),
             },
-            _ => None,
-        };
-        base.map(Tint::from_artwork).unwrap_or_else(Tint::neutral)
+            _ => Tint::neutral(),
+        }
     }
 
     // ── Sidebar ────────────────────────────────────────────────────────────────────────────
@@ -365,16 +397,16 @@ impl AppView {
         h_flex()
             .id(id)
             .flex_none()
-            .h(px(30.))
+            .h(px(31.))
             .px_2()
-            .when(indent, |d| d.pl(px(26.)))
-            .gap_2()
+            .when(indent, |d| d.pl(px(20.)))
+            .gap(px(9.))
             .rounded(px(7.))
             .text_size(px(13.))
             .text_color(color::text())
-            .when(selected, |d| d.bg(color::selected()))
+            .when(selected, |d| d.bg(color::selected()).font_weight(FontWeight::SEMIBOLD))
             .when(!selected, |d| d.hover(|s| s.bg(color::hover())))
-            .child(div().w(px(22.)).flex().justify_center().child(leading))
+            .child(div().w(px(20.)).flex().justify_center().child(leading))
             .child(div().flex_1().min_w_0().truncate().child(label))
             .on_click(cx.listener(move |this, _, _, cx| this.navigate(route.clone(), cx)))
     }
@@ -384,25 +416,26 @@ impl AppView {
         self.nav_row(id, route, leading, label.into(), false, cx)
     }
 
-    fn item_row(&self, id: impl Into<ElementId>, item: &Item, indent: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Pinned item: its artwork, like the web player's "Angepinnt".
+    fn pin_row(&self, id: impl Into<ElementId>, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
         let art = item.artwork.as_deref().and_then(|a| images::image(a, 20, cx));
+        let round = item.kind == Kind::Artist;
         let leading = div()
             .size(px(20.))
-            .overflow_hidden()
             .bg(color::hover())
-            .map(|d| if item.kind == Kind::Artist { d.rounded_full() } else { d.rounded(px(3.)) })
-            .when_some(art, |d, a| d.child(crate::ui::art(a, if item.kind == Kind::Artist { 10. } else { 3. })))
+            .map(|d| if round { d.rounded_full() } else { d.rounded(px(3.)) })
+            .when_some(art, |d, a| d.child(crate::ui::art(a, if round { 10. } else { 3. })))
             .into_any_element();
         let route = match item.kind {
             Kind::Artist => Route::Artist(item.catalog_id.clone().unwrap_or_else(|| item.id.clone())),
             _ => Route::Collection(item.id.clone()),
         };
-        self.nav_row(id, route, leading, item.name.clone().into(), indent, cx)
+        self.nav_row(id, route, leading, item.name.clone().into(), true, cx)
     }
 
     fn sidebar(&self, tint: Tint, cx: &mut Context<Self>) -> impl IntoElement {
         let section = |title: &'static str| {
-            div().flex_none().pt_4().pb_1().px_2().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text3()).child(title)
+            div().flex_none().pt(px(14.)).pb(px(4.)).px_2().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text3()).child(title)
         };
         let lib = self.library.read(cx);
         let pins = lib.pins.clone();
@@ -413,31 +446,28 @@ impl AppView {
         let mut pin_rows = Vec::new();
         if self.pins_open {
             for (i, item) in pins.iter().enumerate() {
-                pin_rows.push(self.item_row(("pin", i), item, true, cx));
+                pin_rows.push(self.pin_row(("pin", i), item, cx));
             }
         }
         let mut playlist_rows = Vec::new();
         for (i, item) in playlists.iter().enumerate() {
             let (lib, player, it) = (self.library.clone(), self.player.clone(), item.clone());
-            playlist_rows.push(self.item_row(("pl", i), item, false, cx).context_menu(move |menu, _, cx| {
+            let leading = icon("music.note.list", 15.).text_color(color::accent()).into_any_element();
+            playlist_rows.push(self.nav_row(("pl", i), Route::Collection(item.id.clone()), leading, item.name.clone().into(), false, cx).context_menu(move |menu, _, cx| {
                 let tracks = lib.read(cx).tracks(&it.id);
                 let (p1, p2, t1, t2) = (player.clone(), player.clone(), tracks.clone(), tracks);
                 let menu = menu
-                    .item(PopupMenuItem::new("Abspielen").disabled(t1.is_none()).on_click(move |_, _, cx| {
+                    .item(PopupMenuItem::new("Wiedergabe").disabled(t1.is_none()).on_click(move |_, _, cx| {
                         if let Some(t) = t1.clone() {
                             p1.update(cx, |p, cx| p.play(t, 0, cx));
                         }
                     }))
-                    .item(PopupMenuItem::new("Zufällig").disabled(t2.is_none()).on_click(move |_, _, cx| {
+                    .item(PopupMenuItem::new("Zufällige Wiedergabe").disabled(t2.is_none()).on_click(move |_, _, cx| {
                         if let Some(t) = t2.clone() {
                             p2.update(cx, |p, cx| p.play_shuffled(t, cx));
                         }
                     }));
-                if it.can_edit {
-                    crate::pages::playlist_edit_items(menu.separator(), &it, &lib)
-                } else {
-                    menu
-                }
+                if it.can_edit { crate::pages::playlist_edit_items(menu.separator(), &it, &lib) } else { menu }
             }));
         }
         let fav_row = favourites.map(|f| {
@@ -451,15 +481,17 @@ impl AppView {
             .h_full()
             .flex_none()
             .bg(tint.sidebar)
+            // The web player's hairline between sidebar and page.
+            .border_r_1()
+            .border_color(white().opacity(0.06))
             // Title bar strip with the Apple Music mark, draggable like the macOS toolbar.
             .child(
                 h_flex()
-                    .h(px(46.))
+                    .h(px(50.))
                     .flex_none()
-                    .px_4()
-                    .gap_2()
+                    .px(px(22.))
                     .window_control_area(WindowControlArea::Drag)
-                    .child(crate::icons::wordmark().h(px(17.)).w(px(86.)).text_color(white())),
+                    .child(crate::icons::wordmark().h(px(19.)).w(px(96.)).text_color(white())),
             )
             .child(
                 v_flex()
@@ -467,28 +499,30 @@ impl AppView {
                     .flex_1()
                     // Without min_h_0 the list grows past the window and the whole sidebar shifts.
                     .min_h_0()
-                    .px_3()
+                    .px(px(14.))
                     .pb_3()
                     .gap(px(1.))
                     .overflow_y_scroll()
                     .child(self.nav("n-search", Route::Search, "magnifyingglass", "Suchen", cx))
-                    .child(self.nav("n-home", Route::Home, "house", "Home", cx))
+                    .child(self.nav("n-home", Route::Home, "house", "Startseite", cx))
                     .child(self.nav("n-new", Route::New, "square.grid.2x2", "Neu", cx))
                     .child(self.nav("n-radio", Route::Radio, "dot.radiowaves.left.and.right", "Radio", cx))
                     .child(section("Mediathek"))
                     .child(
                         h_flex()
                             .id("pins")
+                            .relative()
                             .flex_none()
-                            .h(px(30.))
+                            .h(px(31.))
                             .px_2()
-                            .gap_2()
+                            .gap(px(9.))
                             .rounded(px(7.))
                             .text_size(px(13.))
                             .hover(|s| s.bg(color::hover()))
-                            .child(div().w(px(22.)).flex().justify_center().child(icon("pin", 15.).text_color(color::accent())))
-                            .child(div().flex_1().child("Pins"))
-                            .child(icon(if self.pins_open { "chevron.down" } else { "chevron.right" }, 10.).text_color(color::text3()))
+                            // Disclosure triangle left of the symbol, as on the web.
+                            .child(div().absolute().left(px(-9.)).text_color(color::text3()).child(icon(if self.pins_open { "arrowtriangle.down.fill" } else { "arrowtriangle.right.fill" }, 7.)))
+                            .child(div().w(px(20.)).flex().justify_center().child(icon("pin", 15.).text_color(color::accent())))
+                            .child(div().flex_1().child("Angepinnt"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pins_open = !this.pins_open;
                                 cx.notify();
@@ -496,11 +530,11 @@ impl AppView {
                     )
                     .children(pin_rows)
                     .child(self.nav("n-recent", Route::RecentlyAdded, "clock", "Zuletzt hinzugefügt", cx))
-                    .child(self.nav("n-artists", Route::Artists, "music.mic", "Künstler:innen", cx))
+                    .child(self.nav("n-artists", Route::Artists, "music.mic", "Künstler", cx))
                     .child(self.nav("n-albums", Route::Albums, "square.stack", "Alben", cx))
                     .child(self.nav("n-songs", Route::Songs, "music.note", "Titel", cx))
                     .child(self.nav("n-videos", Route::MusicVideos, "tv", "Musikvideos", cx))
-                    .child(self.nav("n-foryou", Route::MadeForYou, "person.crop.square", "Für dich", cx))
+                    .child(self.nav("n-foryou", Route::MadeForYou, "person.crop.square", "Für dich zusammengestellt", cx))
                     .child(
                         h_flex()
                             .group("pl-header")
@@ -524,9 +558,7 @@ impl AppView {
                                     .child(icon("plus", 11.))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let lib = this.library.clone();
-                                        crate::dialogs::prompt("Neue Playlist", "Erstellen", "", window, cx, move |name, cx| {
-                                            lib.update(cx, |l, cx| l.create_playlist(name, Vec::new(), cx))
-                                        });
+                                        crate::dialogs::prompt("Neue Playlist", "Erstellen", "", window, cx, move |name, cx| lib.update(cx, |l, cx| l.create_playlist(name, Vec::new(), cx)));
                                     })),
                             ),
                     )
@@ -538,19 +570,199 @@ impl AppView {
                 h_flex()
                     .h(px(50.))
                     .flex_none()
-                    .px_4()
+                    .px(px(22.))
                     .gap_2()
                     .text_size(px(13.))
-                    .child(
-                        div()
-                            .size(px(26.))
-                            .rounded_full()
-                            .overflow_hidden()
-                            .bg(color::pressed())
-                            .when_some(avatar, |d, a| d.child(crate::ui::art(a, 13.))),
-                    )
+                    .child(div().size(px(26.)).rounded_full().bg(color::pressed()).when_some(avatar, |d, a| d.child(crate::ui::art(a, 13.))))
                     .child(div().truncate().text_color(color::text()).child(profile.name)),
             )
+    }
+
+    // ── Toolbar ────────────────────────────────────────────────────────────────────────────
+
+    /// Search field and "Apple Music | Deine Mediathek" switch, centered in the toolbar.
+    fn search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let player = self.player.clone();
+        let segment = |id: &'static str, label: &'static str, library: bool| {
+            let selected = self.search_library == library;
+            div()
+                .id(id)
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_full()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .when(selected, |d| d.bg(white().opacity(0.12)))
+                .when(!selected, |d| d.cursor_pointer().hover(|s| s.bg(color::hover())))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.search_library = library;
+                    this.load_search(cx);
+                    cx.notify();
+                }))
+        };
+        h_flex()
+            .absolute()
+            .top(px(6.))
+            .left_0()
+            .right_0()
+            .px(px(60.))
+            .gap_3()
+            .justify_center()
+            .child(
+                h_flex()
+                    .id("search-field")
+                    .w(relative(0.5))
+                    .max_w(px(560.))
+                    .h(px(34.))
+                    .px_3()
+                    .gap_2()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(white().opacity(0.16))
+                    .bg(white().opacity(0.04))
+                    // Not part of the draggable title bar; clicks go to the field.
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        player.read(cx).release_focus();
+                        cx.stop_propagation();
+                    })
+                    .child(icon("magnifyingglass", 12.).text_color(color::text2()))
+                    .child(div().flex_1().text_size(px(13.)).child(Input::new(&self.search).appearance(false).cleanable(true))),
+            )
+            .child(
+                h_flex()
+                    .id("search-scope")
+                    .h(px(32.))
+                    .p(px(3.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(white().opacity(0.16))
+                    .occlude()
+                    .child(segment("scope-catalog", "Apple Music", false))
+                    .child(segment("scope-library", "Deine Mediathek", true)),
+            )
+    }
+
+    /// Share and "…" at the top right of playlist, album and artist pages.
+    fn page_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let lib = self.library.read(cx);
+        let item = match &self.route {
+            Route::Collection(id) => lib.find(id).cloned()?,
+            Route::Artist(id) => {
+                let name = match lib.page(&format!("artist:{id}")).as_deref() {
+                    Some(Page::Artist(a)) => a.name.clone(),
+                    _ => String::new(),
+                };
+                Item { id: id.clone(), kind: Kind::Artist, name, ..Default::default() }
+            }
+            _ => return None,
+        };
+        let link = lib.item_url(&item);
+        let ctx = self.ctx_simple(cx);
+        let it = item.clone();
+        let more = crate::player_bar::more_button("page-more").dropdown_menu(move |menu, window, cx| {
+            if it.kind != Kind::Artist {
+                return crate::pages::collection_menu(menu, &it, &ctx, window, cx);
+            }
+            let station = Item { id: format!("ra.{}", it.id), kind: Kind::Station, name: format!("{} (Sender)", it.name), ..Default::default() };
+            let (player, lib, id) = (ctx.player.clone(), ctx.library.clone(), it.id.clone());
+            let menu = menu
+                .item(PopupMenuItem::new("Sender erstellen").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(station.clone(), cx))))
+                .item(PopupMenuItem::new("Favorit:in").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", id.clone(), cx))));
+            match ctx.library.read(cx).item_url(&it) {
+                Some(url) => menu.separator().item(PopupMenuItem::new("Link kopieren").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone())))),
+                None => menu,
+            }
+        });
+        Some(
+            h_flex()
+                .id("page-actions")
+                .h(px(36.))
+                .px(px(1.))
+                .rounded_full()
+                .bg(black().opacity(0.22))
+                .border_1()
+                .border_color(white().opacity(0.1))
+                .occlude()
+                .when_some(link, |d, url| {
+                    d.child(round_button("share", "square.and.arrow.up", 30., 13.).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))))
+                })
+                .child(more)
+                .into_any_element(),
+        )
+    }
+
+    /// Sort menu of library pages ("⇅ ⌄").
+    fn sort_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let songs = self.route == Route::Songs;
+        let current = self.sort;
+        let app = cx.entity().downgrade();
+        gpui_kit::component::button::Button::new("sort")
+            .ghost()
+            .h(px(28.))
+            .rounded_full()
+            .text_color(color::text())
+            .child(h_flex().gap_1().child(icon("arrow.up.arrow.down", 12.)).child(icon("chevron.down", 9.)))
+            .dropdown_menu(move |mut menu, _, _| {
+                let mut keys = vec![("Titel", SortKey::Title), ("Künstler:in", SortKey::Artist)];
+                if songs {
+                    keys.extend([("Album", SortKey::Album), ("Länge", SortKey::Duration)]);
+                }
+                for (label, key) in keys {
+                    let app = app.clone();
+                    menu = menu.item(PopupMenuItem::new(label).checked(current.0 == key).on_click(move |_, _, cx| {
+                        let _ = app.update(cx, |this, cx| {
+                            this.sort = (key, this.sort.0 == key && !this.sort.1);
+                            cx.notify();
+                        });
+                    }));
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
+    fn toolbar(&self, panel_open: bool, cx: &mut Context<Self>) -> AnyElement {
+        let can_go_back = !self.history.is_empty();
+        let title = self.route.toolbar_title();
+        let sortable = matches!(self.route, Route::Albums | Route::Songs | Route::AllPlaylists | Route::RecentlyAdded);
+        let actions = self.page_actions(cx);
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right(px(if panel_open { 0. } else { CAPTION_W }))
+            .h(px(crate::pages::TOP))
+            .child(
+                h_flex()
+                    .size_full()
+                    .px_3()
+                    .gap_2()
+                    .window_control_area(WindowControlArea::Drag)
+                    .when(can_go_back, |d| {
+                        d.child(
+                            round_button("back", "chevron.left", 30., 13.)
+                                .bg(black().opacity(0.22))
+                                .border_1()
+                                .border_color(white().opacity(0.1))
+                                // Takes its clicks itself instead of passing them to the title bar
+                                // (which made double clicks maximize the window).
+                                .occlude()
+                                .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .when(sortable, |d| d.child(div().occlude().child(self.sort_menu(cx))))
+                    .children(actions),
+            )
+            .when_some(title, |d, t| {
+                d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t))
+            })
+            .when(self.route == Route::Search, |d| d.child(self.search_bar(cx)))
+            .into_any_element()
     }
 
     fn login(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -575,7 +787,6 @@ impl Focusable for AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tint = self.tint(cx);
-        let can_go_back = !self.history.is_empty();
         let panel = self.panels.read(cx).open;
         let content = if self.player.read(cx).authorized == Some(false) {
             self.login(cx).into_any_element()
@@ -583,6 +794,7 @@ impl Render for AppView {
             self.page(tint, window, cx)
         };
         let side = panel.map(|p| self.panel(p, cx));
+        let toolbar = self.toolbar(panel.is_some(), cx);
 
         h_flex()
             .id("app")
@@ -616,50 +828,9 @@ impl Render for AppView {
                     .min_w_0()
                     .bg(tint.main)
                     .flex()
-                    .child(div().relative().flex_1().min_w_0().h_full().child(content))
+                    // The toolbar belongs to the page column, so it never covers the side panel.
+                    .child(div().relative().flex_1().min_w_0().h_full().child(content).child(toolbar))
                     .children(side)
-                    // Toolbar strip: draggable, back button on the left, window buttons on the right.
-                    .child(
-                        h_flex()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right(px(138.))
-                            .h(px(46.))
-                            .px_3()
-                            .window_control_area(WindowControlArea::Drag)
-                            .when(can_go_back, |d| {
-                                d.child(
-                                    round_button("back", "chevron.left", 30., 14.)
-                                        .bg(white().opacity(0.1))
-                                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-                                )
-                            })
-                            .child(div().flex_1())
-                            // "Find in Playlist" like the Mac toolbar, on list pages.
-                            .when(matches!(self.route, Route::Collection(_) | Route::Songs | Route::MusicVideos), |d| {
-                                d.child(
-                                    h_flex()
-                                        .w(px(220.))
-                                        .h(px(30.))
-                                        .px_2()
-                                        .gap_1()
-                                        .rounded_full()
-                                        .bg(white().opacity(0.1))
-                                        .border_1()
-                                        .border_color(white().opacity(0.08))
-                                        .on_mouse_down(MouseButton::Left, {
-                                            let player = self.player.clone();
-                                            move |_, _, cx| {
-                                                player.read(cx).release_focus();
-                                                cx.stop_propagation();
-                                            }
-                                        })
-                                        .child(icon("magnifyingglass", 12.).text_color(color::text2()))
-                                        .child(div().flex_1().text_size(px(12.)).child(Input::new(&self.filter).appearance(false).cleanable(true))),
-                                )
-                            }),
-                    )
                     .child(caption_buttons(window))
                     .child(
                         h_flex().absolute().bottom(px(14.)).left_0().right(px(if panel.is_some() { PANEL_W } else { 0. })).justify_center().child(

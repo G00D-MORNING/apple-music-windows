@@ -1,4 +1,5 @@
-//! The look: Apple Music for macOS 27 (dark), on Windows materials (Mica instead of Liquid Glass).
+//! The look: Apple Music (web / macOS 27, dark), on Windows materials. Values measured from
+//! music.apple.com screenshots.
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -8,21 +9,22 @@ pub use crate::icons::icon;
 pub const FONT: &str = "SF Pro Text";
 pub const DISPLAY_FONT: &str = "SF Pro Display";
 
-/// Dark-only palette modelled on Apple Music for macOS.
+/// Dark-only palette. Translucent whites so text and lines read on any page color.
 pub mod color {
     use gpui_kit::{Hsla, rgb, white};
 
     pub fn text() -> Hsla {
-        white().opacity(0.92)
+        white().opacity(0.94)
     }
     pub fn text2() -> Hsla {
-        white().opacity(0.56)
+        white().opacity(0.62)
     }
     pub fn text3() -> Hsla {
-        white().opacity(0.34)
+        white().opacity(0.4)
     }
+    /// Lines between songs, under column titles.
     pub fn stroke() -> Hsla {
-        white().opacity(0.08)
+        white().opacity(0.09)
     }
     pub fn hover() -> Hsla {
         white().opacity(0.07)
@@ -32,47 +34,100 @@ pub mod color {
     }
     /// Selected sidebar row.
     pub fn selected() -> Hsla {
-        white().opacity(0.12)
+        white().opacity(0.09)
     }
-    /// Apple Music's new blue accent.
+    /// Raised cards (search results, "Recently Searched") and their rim.
+    pub fn raised() -> Hsla {
+        white().opacity(0.09)
+    }
+    pub fn raised_border() -> Hsla {
+        white().opacity(0.18)
+    }
+    /// Hairline around artwork.
+    pub fn art_border() -> Hsla {
+        white().opacity(0.1)
+    }
+    /// Apple Music's accent (sidebar symbols, active shuffle/repeat): #5AC8F5.
     pub fn accent() -> Hsla {
-        rgb(0x0a84ff).into()
+        rgb(0x5ac8f5).into()
     }
 }
 
-/// Window colors for the current page. Like iPadOS/macOS 27.3, the sidebar is a lighter shade of
-/// the page color and the main view a deeper one; the player pill picks up the main view's color
-/// (where Liquid Glass would show it through).
+/// Side padding of every page.
+pub const GUTTER: f32 = 40.;
+/// Space between cards in shelves and grids.
+pub const GAP: f32 = 20.;
+
+/// Apple Music's shelf grid: how many cards fill the content width. At full HD that is 6 covers,
+/// 5 large cards, 10 artists or 4 song columns per row.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    pub width: f32,
+    pub cols: usize,
+}
+
+impl Grid {
+    pub fn new(content_width: f32) -> Self {
+        let cols = match content_width {
+            w if w >= 1340. => 6,
+            w if w >= 980. => 5,
+            w if w >= 700. => 4,
+            _ => 3,
+        };
+        Self { width: content_width.max(300.), cols }
+    }
+
+    /// Width of one of `n` items filling a row.
+    pub fn item(&self, n: usize) -> f32 {
+        let n = n.max(1) as f32;
+        ((self.width - GAP * (n - 1.)) / n).floor()
+    }
+}
+
+/// Grey "E" badge for explicit songs and albums.
+pub fn explicit() -> Div {
+    div()
+        .flex_none()
+        .size(px(11.))
+        .rounded(px(2.))
+        .bg(rgb(0xacadb1))
+        .text_color(rgb(0x1f1f1f))
+        .text_size(px(8.))
+        .line_height(px(11.))
+        .font_weight(FontWeight::BOLD)
+        .flex()
+        .justify_center()
+        .child("E")
+}
+
+/// Window colors for the current page, as Apple Music does it: the page takes the artwork's own
+/// color (Apple's `bgColor`, darkened to at most 18% lightness), the sidebar a lighter, softer
+/// shade of it, the player pill a slightly deeper one.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Tint {
     pub sidebar: Hsla,
     pub main: Hsla,
     pub pill: Hsla,
-    /// Secondary title text (album artist, curator), a light shade of the page color.
-    pub subtitle: Hsla,
 }
 
 impl Tint {
-    /// Neutral dark window for pages without artwork.
+    /// Pages without artwork (#1F1F1F like the web player).
     pub fn neutral() -> Self {
+        Self { sidebar: rgb(0x262627).into(), main: rgb(0x1f1f1f).into(), pill: hsla(0., 0., 0.112, 0.97) }
+    }
+
+    pub fn from_artwork(c: Hsla) -> Self {
+        let l = c.l.min(0.18);
         Self {
-            sidebar: hsla(0., 0., 0.2, 0.55),
-            main: hsla(0., 0., 0.105, 0.97),
-            pill: hsla(0., 0., 0.2, 0.96),
-            subtitle: color::text2(),
+            sidebar: hsla(c.h, c.s * 0.65, l + 0.035, 1.0),
+            main: hsla(c.h, c.s, l, 1.0),
+            pill: hsla(c.h, c.s, l * 0.94, 0.97),
         }
     }
 
-    /// From an artwork color, with brightness capped so white text always stays readable.
-    pub fn from_artwork(c: Hsla) -> Self {
-        let s = c.s.min(0.62);
-        let main = (c.l * 0.8).clamp(0.11, 0.24);
-        Self {
-            sidebar: hsla(c.h, s * 0.85, (main + 0.13).min(0.4), 0.92),
-            main: hsla(c.h, s, main, 1.0),
-            pill: hsla(c.h, s * 0.8, main + 0.075, 0.95),
-            subtitle: hsla(c.h, (s + 0.15).min(1.0), 0.76, 1.0),
-        }
+    /// Artist pages without a hero color fade into near black, like the web player.
+    pub fn artist() -> Self {
+        Self { sidebar: rgb(0x1a1a1c).into(), main: rgb(0x070709).into(), pill: hsla(0., 0., 0.1, 0.97) }
     }
 }
 
@@ -85,11 +140,6 @@ pub fn hex(s: &str) -> Option<Hsla> {
 pub fn fmt_time(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
-}
-
-pub fn fmt_total(ms: u64) -> String {
-    let min = ms / 60_000;
-    if min >= 60 { format!("{} Std. {} Min.", min / 60, min % 60) } else { format!("{min} Min.") }
 }
 
 /// Windows caption buttons (46 px wide like native ones, Segoe Fluent glyphs). GPUI hands their
@@ -164,9 +214,11 @@ mod tests {
 
     #[test]
     fn tint_keeps_text_readable() {
-        // A near-white cover must still give a dark page and a lighter sidebar.
+        // A near-white cover must still give a dark page, a lighter sidebar, a deeper pill.
         let t = Tint::from_artwork(hsla(0.9, 0.8, 0.95, 1.0));
-        assert!(t.main.l <= 0.24 && t.sidebar.l > t.main.l && t.pill.l > t.main.l);
+        assert!(t.main.l <= 0.18 && t.sidebar.l > t.main.l && t.pill.l < t.main.l);
+        let g = super::Grid::new(1521.);
+        assert_eq!((g.cols, g.item(6)), (6, 236.));
         assert!(hex("f2002e").is_some() && hex("zz").is_none());
     }
 }

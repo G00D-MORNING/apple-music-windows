@@ -166,7 +166,7 @@ impl PlayerBar {
 }
 
 /// Round "…" button that opens a menu on a normal click (like Apple's).
-pub fn more_button(id: &'static str) -> gpui_kit::component::button::Button {
+pub fn more_button(id: impl Into<ElementId>) -> gpui_kit::component::button::Button {
     use gpui_kit::component::button::{Button, ButtonVariants as _};
     Button::new(id).ghost().size(px(34.)).rounded_full().text_color(color::text()).child(icon("ellipsis", 15.))
 }

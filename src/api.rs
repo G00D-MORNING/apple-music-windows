@@ -152,18 +152,21 @@ pub fn cache_write<T: Serialize>(key: &str, value: &T) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     Playlist,
     Album,
     Artist,
     Song,
     Station,
+    /// Apple Music curator / category ("Deutschrap", "Musik zum Fest"): opens as a category page.
+    Curator,
+    #[default]
     Other,
 }
 
 /// Anything a page lists: playlist, album, artist, song, station — library or catalog.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Item {
     pub id: String,
     pub kind: Kind,
@@ -183,6 +186,28 @@ pub struct Item {
     pub can_edit: bool,
     /// Can't be deleted: Apple's own library playlists, i.e. Favourite Songs.
     pub fixed: bool,
+    /// Small label over a card: "NEUES ALBUM", "Für dich zusammengestellt".
+    #[serde(default)]
+    pub badge: String,
+    /// One-line editorial note ("Die beste Musik von heute").
+    #[serde(default)]
+    pub tagline: String,
+    /// Editorial artwork: 3:4 card (Home's top picks) and wide banner (New/Radio heroes).
+    #[serde(default)]
+    pub tall: Option<String>,
+    #[serde(default)]
+    pub wide: Option<String>,
+    #[serde(default)]
+    pub genre: String,
+    /// Release date (albums) or last update (playlists), ISO like "2025-02-21".
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub copyright: String,
+    #[serde(default)]
+    pub explicit: bool,
+    #[serde(default)]
+    pub count: u32,
 }
 
 impl Item {
@@ -195,24 +220,29 @@ impl Item {
             "artists" => Kind::Artist,
             "songs" | "music-videos" => Kind::Song,
             "stations" => Kind::Station,
+            "apple-curators" | "curators" => Kind::Curator,
             _ => Kind::Other,
         };
         // Library artists carry their artwork on the catalog relationship (`include=catalog`).
         let catalog = &v["relationships"]["catalog"]["data"][0]["attributes"];
         let artwork = &if a["artwork"].is_object() { &a["artwork"] } else { &catalog["artwork"] };
+        let ed = &a["editorialArtwork"];
+        let notes = if a["editorialNotes"].is_object() { &a["editorialNotes"] } else { &a["plainEditorialNotes"] };
+        let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
         Some(Self {
             id: v["id"].as_str()?.into(),
             kind,
             library: ty.starts_with("library-"),
             name: a["name"].as_str()?.trim().into(),
-            subtitle: a["artistName"].as_str().or(a["curatorName"].as_str()).unwrap_or_default().into(),
+            subtitle: a["artistName"].as_str().or(a["curatorName"].as_str()).or(a["showHostName"].as_str()).unwrap_or_default().into(),
             description: a["description"]["standard"]
                 .as_str()
-                .or(a["editorialNotes"]["short"].as_str())
+                .or(notes["standard"].as_str())
+                .or(notes["short"].as_str())
                 .unwrap_or_default()
                 .into(),
             artwork: artwork["url"].as_str().map(Into::into),
-            bg_color: artwork["bgColor"].as_str().map(Into::into),
+            bg_color: artwork["bgColor"].as_str().or(catalog["artwork"]["bgColor"].as_str()).map(Into::into),
             catalog_id: v["relationships"]["catalog"]["data"][0]["id"]
                 .as_str()
                 .or(a["playParams"]["catalogId"].as_str())
@@ -220,6 +250,15 @@ impl Item {
                 .map(Into::into),
             can_edit: a["canEdit"].as_bool().unwrap_or(false),
             fixed: kind == Kind::Playlist && a["canDelete"].as_bool() == Some(false),
+            badge: String::new(),
+            tagline: notes["short"].as_str().or(notes["tagline"].as_str()).unwrap_or_default().into(),
+            tall: ed["superHeroTall"]["url"].as_str().map(Into::into),
+            wide: ed["superHeroWide"]["url"].as_str().or(ed["subscriptionHero"]["url"].as_str()).map(Into::into),
+            genre: a["genreNames"][0].as_str().filter(|g| *g != "Musik" && *g != "Music").unwrap_or_default().into(),
+            date: a["releaseDate"].as_str().or(a["lastModifiedDate"].as_str()).map(|d| d.get(..10).unwrap_or(d)).unwrap_or_default().into(),
+            copyright: s(&a["copyright"]),
+            explicit: a["contentRating"] == "explicit",
+            count: a["trackCount"].as_u64().unwrap_or(0) as u32,
         })
     }
 
@@ -238,7 +277,7 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Track {
     /// Library id (`i.…`/`a.…`) or catalog id.
     pub id: String,
@@ -250,6 +289,13 @@ pub struct Track {
     pub artwork: Option<String>,
     #[serde(default)]
     pub video: bool,
+    #[serde(default)]
+    pub explicit: bool,
+    #[serde(default)]
+    pub number: u32,
+    /// Release year, for "Album · 2018" subtitles.
+    #[serde(default)]
+    pub year: String,
 }
 
 impl Track {
@@ -268,6 +314,9 @@ impl Track {
             duration_ms: a["durationInMillis"].as_u64().unwrap_or(0),
             artwork: a["artwork"]["url"].as_str().map(Into::into),
             video: ty.ends_with("music-videos"),
+            explicit: a["contentRating"] == "explicit",
+            number: a["trackNumber"].as_u64().unwrap_or(0) as u32,
+            year: a["releaseDate"].as_str().and_then(|d| d.get(..4)).unwrap_or_default().into(),
         })
     }
 
@@ -315,6 +364,9 @@ mod tests {
         assert_eq!(p.tracks_path(&api).unwrap(), "/v1/me/library/playlists/p.1/tracks");
         let al = Item::from_api(&json!({"id": "9", "type": "albums", "attributes": {"name": "Currents", "artistName": "Tame Impala", "artwork": {"url": "u", "bgColor": "112233"}}})).unwrap();
         assert_eq!((al.kind, al.library, al.bg_color.as_deref()), (Kind::Album, false, Some("112233")));
+        let ed = Item::from_api(&json!({"id": "1", "type": "albums", "attributes": {"name": "N", "releaseDate": "2025-02-21", "contentRating": "explicit",
+            "genreNames": ["Electronic", "Musik"], "editorialArtwork": {"superHeroTall": {"url": "t"}}, "editorialNotes": {"short": "s"}}})).unwrap();
+        assert_eq!((ed.date.as_str(), ed.genre.as_str(), ed.tall.as_deref(), ed.tagline.as_str(), ed.explicit), ("2025-02-21", "Electronic", Some("t"), "s", true));
         assert_eq!(al.tracks_path(&api).unwrap(), "/v1/catalog/de/albums/9/tracks");
         let ar = Item::from_api(&json!({"id": "r.1", "type": "library-artists", "attributes": {"name": "Jungle"},
             "relationships": {"catalog": {"data": [{"attributes": {"artwork": {"url": "x"}}}]}}})).unwrap();

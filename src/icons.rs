@@ -54,6 +54,14 @@ const SYMBOLS: &[(&str, u32)] = &[
     ("xmark", 0x100184),
     ("xmark.circle.fill", 0x100061),
     ("checkmark", 0x100185),
+    ("square.and.arrow.up", 0x100202),
+    ("info", 0x100173),
+    ("arrow.up.arrow.down", 0x10012c),
+    ("arrowtriangle.down.fill", 0x100125),
+    ("arrowtriangle.right.fill", 0x100127),
+    ("link", 0x100263),
+    ("hand.thumbsdown", 0x100281),
+    ("trash", 0x100211),
 ];
 
 pub const SYMBOL_FONT: &str = "SF Pro Text";

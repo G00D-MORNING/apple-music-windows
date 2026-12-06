@@ -12,6 +12,7 @@ mod panels;
 mod player;
 mod player_bar;
 mod settings;
+mod shelves;
 mod eq;
 mod dialogs;
 mod token;

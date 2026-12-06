@@ -22,16 +22,29 @@ pub struct Profile {
     pub artwork: Option<String>,
 }
 
+/// How a shelf is drawn, after the web player's section types.
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum ShelfStyle {
-    /// Square covers in a row.
+    /// Square covers, 6 per row at full width.
     Covers,
-    /// Large covers (top shelf of Home).
-    Hero,
+    /// Bigger squares, 5 per row ("Richtungsweisende Alben").
+    Large,
+    /// Wide hero cards with a label above (top of New and Radio).
+    Feature,
+    /// Tall 3:4 cards with text on the artwork (Home's top picks).
+    Tall,
+    /// 16:9 cards (music videos, Spotlight).
+    Wide,
+    /// Square tiles without captions (live radio).
+    Live,
     /// Round images (artists).
     Round,
-    /// Song list in columns (Top Songs).
+    /// Song rows in columns (Top Songs).
     Songs,
+    /// Radio episodes as rows with a big thumbnail.
+    Episodes,
+    /// Large result cards in a 3-column grid (top search results).
+    Top,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -45,6 +58,15 @@ pub struct Shelf {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ArtistPage {
     pub name: String,
+    /// Square artist photo (info sheet), birth date, origin, genre.
+    #[serde(default)]
+    pub photo: Option<String>,
+    #[serde(default)]
+    pub born: String,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub genre: String,
     /// Wide hero image (editorial banner), falls back to the artist photo.
     pub hero: Option<String>,
     pub hero_color: Option<String>,
@@ -97,6 +119,10 @@ pub struct Library {
     known: HashMap<String, Item>,
     /// Keys already refreshed from the API (or in flight) this session.
     fresh: HashSet<String>,
+    /// Albums/playlists/artists starred this session (Apple has no cheap "is favourite" lookup).
+    starred: HashSet<String>,
+    /// Catalog items added to the library this session (their "+" turns into a check).
+    added: HashSet<String>,
 }
 
 impl Library {
@@ -113,6 +139,8 @@ impl Library {
             pages: HashMap::new(),
             known: HashMap::new(),
             fresh: HashSet::new(),
+            starred: HashSet::new(),
+            added: HashSet::new(),
         }
     }
 
@@ -181,6 +209,7 @@ impl Library {
             }
         }
         if let Some(item) = self.find(id).cloned() {
+            self.refresh_item(&item, cx);
             // Detach: dropping a GPUI task cancels it, which left pages stuck on "Lädt …".
             if let Some(task) = self.refresh_tracks(item, cx) {
                 task.detach();
@@ -188,11 +217,69 @@ impl Library {
         }
     }
 
+    /// Full details of a playlist/album (page color, description, release date, copyright),
+    /// which list endpoints leave out. Cached, so the page color is there instantly next time.
+    pub fn refresh_item(&mut self, item: &Item, cx: &mut Context<Self>) {
+        let key = format!("item-{}", item.id);
+        if !self.fresh.insert(key.clone()) {
+            return;
+        }
+        if let Some(cached) = cache_read::<Item>(&key) {
+            self.upsert(cached);
+        }
+        let Some(api) = self.api.clone() else {
+            self.fresh.remove(&key);
+            return;
+        };
+        let ty = match item.kind {
+            Kind::Playlist => "playlists",
+            Kind::Album => "albums",
+            _ => return,
+        };
+        let path = if item.library {
+            format!("/v1/me/library/{ty}/{}?include=catalog", item.id)
+        } else {
+            api.catalog(&format!("/{ty}/{}?extend=editorialArtwork", item.id))
+        };
+        cx.spawn(async move |this, cx| {
+            let Ok(v) = api.get(&path).await else { return };
+            let d = &v["data"][0];
+            let Some(mut full) = Item::from_api(d) else { return };
+            // Library items: what only the catalog version knows.
+            if let Some(c) = Item::from_api(&d["relationships"]["catalog"]["data"][0]) {
+                full.bg_color = full.bg_color.or(c.bg_color);
+                for (mine, theirs) in [(&mut full.description, c.description), (&mut full.genre, c.genre), (&mut full.date, c.date), (&mut full.copyright, c.copyright)] {
+                    if mine.is_empty() {
+                        *mine = theirs;
+                    }
+                }
+            }
+            cache_write(&key, &full);
+            let _ = this.update(cx, |this, cx| {
+                this.upsert(full);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Replace an item everywhere it is listed.
+    fn upsert(&mut self, item: Item) {
+        for list in [&mut self.playlists, &mut self.pins, &mut self.recent] {
+            for i in list.iter_mut().filter(|i| i.id == item.id) {
+                // Keep the list's own name (a rename shows before the API catches up).
+                *i = Item { name: i.name.clone(), ..item.clone() };
+            }
+        }
+        self.known.insert(item.id.clone(), item);
+    }
+
     /// A page was opened: cached copy now, fresh copy from the API in the background.
     pub fn load(&mut self, key: &str, cx: &mut Context<Self>) {
-        let cacheable = !key.starts_with("search:");
+        let cacheable = !key.contains("search:");
         if !self.pages.contains_key(key) && cacheable {
-            if let Some(page) = cache_read::<Page>(&format!("page-{key}")) {
+            // page2: cache format of the new shelf styles.
+            if let Some(page) = cache_read::<Page>(&format!("page2-{key}")) {
                 self.index(&page);
                 self.pages.insert(key.into(), Arc::new(page));
             }
@@ -209,7 +296,7 @@ impl Library {
                 match result {
                     Ok(page) => {
                         if cacheable {
-                            cache_write(&format!("page-{key}"), &page);
+                            cache_write(&format!("page2-{key}"), &page);
                         }
                         this.index(&page);
                         this.pages.insert(key, Arc::new(page));
@@ -245,9 +332,10 @@ impl Library {
 
     pub fn connect(&mut self, api: Api, cx: &mut Context<Self>) {
         self.api = Some(api.clone());
-        // Pages that were opened before the login finished.
-        let opened: Vec<String> = self.pages.keys().cloned().collect();
-        for key in opened {
+        // Pages opened before the login finished, plus every sidebar page, so no click waits.
+        let mut keys: Vec<String> = self.pages.keys().cloned().collect();
+        keys.extend(["home", "new", "radio", "categories", "lib:albums", "lib:artists", "lib:songs", "lib:videos"].map(String::from));
+        for key in keys {
             self.load(&key, cx);
         }
         self.refresh_list("pins-v2", "/v1/me/library/pins".into(), true, cx);
@@ -265,6 +353,7 @@ impl Library {
                 // Warm every playlist so the first click on any of them is instant too.
                 for chunk in playlists.chunks(PARALLEL) {
                     let tasks: Vec<_> = this.update(cx, |this, cx| {
+                        chunk.iter().for_each(|p| this.refresh_item(p, cx));
                         chunk.iter().filter_map(|p| this.refresh_tracks(p.clone(), cx)).collect()
                     })?;
                     futures::future::join_all(tasks).await;
@@ -412,7 +501,58 @@ impl Library {
         );
     }
 
+    /// "Weniger vorschlagen": a dislike rating.
+    pub fn dislike(&mut self, ty: &'static str, catalog_id: String, cx: &mut Context<Self>) {
+        let path = format!("/v1/me/ratings/{ty}/{catalog_id}");
+        let body = json!({"type": "rating", "attributes": {"value": -1}});
+        self.write("dislike", cx, async move |api| api.request_json(gpui_kit::http_client::Method::PUT, &path, body).await, |_, _| {});
+    }
+
+    /// Favourite an album, playlist or artist (the star on their pages).
+    pub fn favourite_item(&mut self, ty: &'static str, catalog_id: String, cx: &mut Context<Self>) {
+        self.starred.insert(catalog_id.clone());
+        cx.notify();
+        let path = format!("/v1/me/favorites?ids[{ty}]={catalog_id}");
+        self.write("favourite", cx, async move |api| api.post(&path, None).await, |_, _| {});
+    }
+
+    pub fn is_starred(&self, catalog_id: &str) -> bool {
+        self.starred.contains(catalog_id)
+    }
+
+    /// "Aus Mediathek löschen" for a library song.
+    pub fn delete_song(&mut self, song: &Track, cx: &mut Context<Self>) {
+        let id = song.id.clone();
+        for list in self.tracks.values_mut() {
+            if list.iter().any(|t| t.id == id) {
+                *list = Arc::new(list.iter().filter(|t| t.id != id).cloned().collect());
+            }
+        }
+        cx.notify();
+        let path = format!("/v1/me/library/songs/{id}");
+        self.write("delete song", cx, async move |api| api.delete(&path).await, |_, _| {});
+    }
+
+    pub fn in_library(&self, catalog_id: &str) -> bool {
+        self.added.contains(catalog_id)
+    }
+
+    /// Shareable music.apple.com link of an album/playlist/artist/station.
+    pub fn item_url(&self, item: &Item) -> Option<String> {
+        let ty = match item.kind {
+            Kind::Album => "album",
+            Kind::Playlist => "playlist",
+            Kind::Artist => "artist",
+            Kind::Station => "station",
+            _ => return None,
+        };
+        let id = if item.library { item.catalog_id.as_ref()? } else { &item.id };
+        Some(format!("https://music.apple.com/{}/{ty}/{id}", self.api.as_ref()?.storefront))
+    }
+
     pub fn add_to_library(&mut self, ty: &'static str, catalog_id: String, cx: &mut Context<Self>) {
+        self.added.insert(catalog_id.clone());
+        cx.notify();
         let path = format!("/v1/me/library?ids[{ty}]={catalog_id}");
         self.write("add to library", cx, async move |api| api.post(&path, None).await, |_, _| {});
     }
@@ -512,6 +652,9 @@ impl Library {
 
 // ── Fetching pages ─────────────────────────────────────────────────────────────────────────
 
+/// Query for Apple's editorial pages: wide/tall artwork and short notes for the hero cards.
+const EDITORIAL: &str = "platform=web&tabs=subscriber&extend=editorialArtwork,plainEditorialNotes";
+
 async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
     let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
     Ok(match kind {
@@ -524,70 +667,16 @@ async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
                     .filter(|s| s.items.iter().any(personal))
                     .map(|mut s| {
                         s.items.retain(personal);
+                        s.style = ShelfStyle::Covers;
                         s
                     })
                     .collect(),
             )
         }
-        "radio" => {
-            let live = api.get(&api.catalog("/stations?filter[featured]=apple-music-live-radio")).await?;
-            let recent = api.get("/v1/me/recent/radio-stations?limit=20").await.map(|v| data(&v)).unwrap_or_default();
-            let mut shelves = vec![shelf("Live-Radio", ShelfStyle::Hero, items(&data(&live)))];
-            if !recent.is_empty() {
-                shelves.push(shelf("Zuletzt gespielt", ShelfStyle::Covers, items(&recent)));
-            }
-            shelves.extend(recommendations(api).await.unwrap_or_default().into_iter().filter(|s| s.items.iter().all(|i| i.kind == Kind::Station)));
-            Page::Shelves(shelves)
-        }
-        "new" => {
-            let charts = api.get(&api.catalog("/charts?types=songs,albums,playlists&limit=24")).await?;
-            let chart = |ty: &str| &charts["results"][ty][0];
-            let mut shelves = Vec::new();
-            let songs = chart("songs");
-            shelves.push(Shelf {
-                title: songs["name"].as_str().unwrap_or("Top-Titel").into(),
-                style: ShelfStyle::Songs,
-                items: Vec::new(),
-                tracks: tracks(&data(songs)),
-            });
-            if let Some(new) = recommendations(api).await.unwrap_or_default().into_iter().find(|s| s.title.contains("Neu")) {
-                shelves.push(new);
-            }
-            for ty in ["albums", "playlists"] {
-                let c = chart(ty);
-                shelves.push(shelf(c["name"].as_str().unwrap_or(ty), ShelfStyle::Covers, items(&data(c))));
-            }
-            Page::Shelves(shelves)
-        }
-        "search" => {
-            let term = urlencode(arg);
-            let v = api.get(&api.catalog(&format!("/search?term={term}&types=songs,albums,artists,playlists,stations&limit=12&with=topResults"))).await?;
-            let r = &v["results"];
-            let lib = api
-                .get(&format!("/v1/me/library/search?term={term}&types=library-songs,library-albums,library-playlists&limit=10"))
-                .await
-                .unwrap_or_default();
-            let top: Vec<Item> = items(&data(&r["topResults"])).into_iter().filter(|i| i.kind != Kind::Song).collect();
-            let mut shelves = vec![
-                shelf("Top-Ergebnisse", ShelfStyle::Covers, top),
-                Shelf { title: "Titel".into(), style: ShelfStyle::Songs, items: Vec::new(), tracks: tracks(&data(&r["songs"])) },
-                shelf("Künstler:innen", ShelfStyle::Round, items(&data(&r["artists"]))),
-                shelf("Alben", ShelfStyle::Covers, items(&data(&r["albums"]))),
-                shelf("Playlists", ShelfStyle::Covers, items(&data(&r["playlists"]))),
-                shelf("Sender", ShelfStyle::Covers, items(&data(&r["stations"]))),
-            ];
-            let lr = &lib["results"];
-            let mut mine = items(&data(&lr["library-albums"]));
-            mine.extend(items(&data(&lr["library-playlists"])));
-            shelves.push(shelf("In deiner Mediathek", ShelfStyle::Covers, mine));
-            shelves.push(Shelf {
-                title: "Titel in deiner Mediathek".into(),
-                style: ShelfStyle::Songs,
-                items: Vec::new(),
-                tracks: tracks(&data(&lr["library-songs"])),
-            });
-            Page::Shelves(shelves.into_iter().filter(|s| !s.items.is_empty() || !s.tracks.is_empty()).collect())
-        }
+        // New and Radio are Apple's editorial pages; shown section by section like the web player.
+        "new" => Page::Shelves(grouping(api, format!("/v1/editorial/{}/groupings?name=music&{EDITORIAL}", api.storefront)).await?),
+        "radio" => Page::Shelves(grouping(api, format!("/v1/editorial/{}/groupings?name=radio&{EDITORIAL}", api.storefront)).await?),
+        "search" | "libsearch" => search(api, arg, kind == "libsearch").await?,
         "artist" => Page::Artist(artist_page(api, arg).await?),
         // "Browse Categories" tiles of the search page (Apple Music curators like "Deutschrap").
         "categories" => {
@@ -595,22 +684,11 @@ async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
             let tiles: Vec<Item> = data(&v).iter().flat_map(|g| items(&data(&g["relationships"]["contents"]))).collect();
             Page::Items(tiles)
         }
-        // A category: the curator's editorial grouping, one shelf per section.
+        // A category: the curator's editorial grouping.
         "category" => {
             let c = api.get(&api.catalog(&format!("/apple-curators/{arg}?include=grouping&platform=web"))).await?;
-            let grouping = c["data"][0]["relationships"]["grouping"]["data"][0]["id"].as_str().unwrap_or_default().to_string();
-            let g = api.get(&format!("/v1/editorial/{}/groupings/{grouping}?platform=web", api.storefront)).await?;
-            let sections = data(&g["data"][0]["relationships"]["tabs"]["data"][0]["relationships"]["children"]);
-            Page::Shelves(
-                sections
-                    .iter()
-                    .filter_map(|s| {
-                        let list = items(&data(&s["relationships"]["contents"]));
-                        let title = s["attributes"]["name"].as_str()?;
-                        (!list.is_empty()).then(|| shelf(title, ShelfStyle::Covers, list))
-                    })
-                    .collect(),
-            )
+            let id = c["data"][0]["relationships"]["grouping"]["data"][0]["id"].as_str().unwrap_or_default().to_string();
+            Page::Shelves(grouping(api, format!("/v1/editorial/{}/groupings/{id}?{EDITORIAL}", api.storefront)).await?)
         }
         "lib" => match arg {
             "songs" => {
@@ -630,6 +708,12 @@ async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
                 Page::Items(list)
             }
         },
+        // Albums of one library artist, newest first (right pane of "Künstler").
+        "libartist" => {
+            let mut list = items(&api.get_all(&format!("/v1/me/library/artists/{arg}/albums")).await?);
+            list.sort_by(|a, b| b.date.cmp(&a.date));
+            Page::Items(list)
+        }
         "lyrics" => {
             let v = match api.get(&api.catalog(&format!("/songs/{arg}/syllable-lyrics"))).await {
                 Ok(v) => v,
@@ -647,28 +731,157 @@ fn shelf(title: &str, style: ShelfStyle, items: Vec<Item>) -> Shelf {
     Shelf { title: title.into(), style, items, tracks: Vec::new() }
 }
 
-async fn recommendations(api: &Api) -> Result<Vec<Shelf>> {
-    let v = api.get("/v1/me/recommendations?limit=20").await?;
-    Ok(data(&v)
-        .iter()
-        .map(|r| {
-            let a = &r["attributes"];
-            let contents = data(&r["relationships"]["contents"]);
-            let hero = a["display"]["kind"] == "MusicNotesHeroShelf";
-            Shelf {
-                title: a["title"]["stringForDisplay"].as_str().unwrap_or_default().into(),
-                style: if hero { ShelfStyle::Hero } else { ShelfStyle::Covers },
-                items: items(&contents).into_iter().filter(|i| i.kind != Kind::Song).collect(),
-                tracks: tracks(&contents.into_iter().filter(|c| c["type"] == "songs").collect::<Vec<_>>()),
+fn songs(title: &str, style: ShelfStyle, tracks: Vec<Track>) -> Shelf {
+    Shelf { title: title.into(), style, items: Vec::new(), tracks }
+}
+
+fn non_empty(shelves: Vec<Shelf>) -> Vec<Shelf> {
+    shelves.into_iter().filter(|s| !s.items.is_empty() || !s.tracks.is_empty()).collect()
+}
+
+/// An editorial page (New, Radio, a category) as shelves.
+async fn grouping(api: &Api, path: String) -> Result<Vec<Shelf>> {
+    let v = api.get(&path).await?;
+    let children = data(&v["data"][0]["relationships"]["tabs"]["data"][0]["relationships"]["children"]);
+    Ok(children.iter().filter_map(section).collect())
+}
+
+/// One section of an editorial page, styled the way the web player shows that section kind.
+fn section(c: &Value) -> Option<Shelf> {
+    let a = &c["attributes"];
+    let title = a["name"].as_str().or(a["title"].as_str()).unwrap_or_default();
+    let first = |e: &Value| data(&e["relationships"]["contents"]).into_iter().next();
+    let subs = data(&c["relationships"]["children"]);
+    let contents = data(&c["relationships"]["contents"]);
+    let (style, list): (ShelfStyle, Vec<Item>) = match a["editorialElementKind"].as_str().unwrap_or_default() {
+        // Hero row: one card per element with its badge ("NEUES ALBUM") above.
+        "316" => (
+            ShelfStyle::Feature,
+            subs.iter()
+                .filter_map(|e| {
+                    let mut item = Item::from_api(&first(e)?)?;
+                    item.badge = e["attributes"]["designBadge"].as_str().unwrap_or_default().into();
+                    Some(item)
+                })
+                .collect(),
+        ),
+        // Spotlight: editorial banners with their own artwork and caption.
+        "385" => (
+            ShelfStyle::Wide,
+            subs.iter()
+                .filter_map(|e| {
+                    let mut item = Item::from_api(&first(e)?)?;
+                    let ea = &e["attributes"];
+                    if let Some(tag) = ea["designTag"].as_str() {
+                        item.name = tag.into();
+                        item.subtitle.clear();
+                    }
+                    if let Some(url) = ea["artwork"]["url"].as_str() {
+                        item.wide = Some(url.into());
+                    }
+                    Some(item)
+                })
+                .collect(),
+        ),
+        // "Jetzt live": the live stations as plain tiles.
+        "488" => (ShelfStyle::Live, subs.iter().filter_map(|e| Item::from_api(&first(e)?)).collect()),
+        // Link lists ("Mehr entdecken") lead to web-only pages.
+        "391" => return None,
+        _ => match contents.first()?["type"].as_str().unwrap_or_default() {
+            "songs" => return Some(songs(title, ShelfStyle::Songs, tracks(&contents))),
+            "music-videos" | "uploaded-videos" => {
+                // Uploaded videos (interviews, extras) can't be played by MusicKit.
+                let videos: Vec<Value> = contents.into_iter().filter(|c| c["type"] == "music-videos").collect();
+                return (!videos.is_empty()).then(|| songs(title, ShelfStyle::Wide, tracks(&videos)));
             }
-        })
-        .filter(|s| !s.items.is_empty() || !s.tracks.is_empty())
-        .collect())
+            "stations" if contents[0]["attributes"]["airTime"].is_object() => (ShelfStyle::Episodes, items(&contents)),
+            _ => (ShelfStyle::Covers, items(&contents)),
+        },
+    };
+    (!list.is_empty()).then(|| shelf(title, style, list))
+}
+
+async fn search(api: &Api, term: &str, library: bool) -> Result<Page> {
+    let term = urlencode(term);
+    if library {
+        let v = api
+            .get(&format!(
+                "/v1/me/library/search?term={term}&types=library-songs,library-albums,library-artists,library-playlists,library-music-videos&limit=25"
+            ))
+            .await?;
+        let r = &v["results"];
+        return Ok(Page::Shelves(non_empty(vec![
+            songs("Titel", ShelfStyle::Songs, tracks(&data(&r["library-songs"]))),
+            shelf("Künstler:innen", ShelfStyle::Round, items(&data(&r["library-artists"]))),
+            shelf("Alben", ShelfStyle::Covers, items(&data(&r["library-albums"]))),
+            shelf("Playlists", ShelfStyle::Covers, items(&data(&r["library-playlists"]))),
+            songs("Musikvideos", ShelfStyle::Wide, tracks(&data(&r["library-music-videos"]))),
+        ])));
+    }
+    let v = api
+        .get(&api.catalog(&format!("/search?term={term}&types=songs,albums,artists,playlists,stations,music-videos&limit=20&with=topResults")))
+        .await?;
+    let r = &v["results"];
+    Ok(Page::Shelves(non_empty(vec![
+        shelf("Top-Ergebnisse", ShelfStyle::Top, items(&data(&r["topResults"])).into_iter().take(6).collect()),
+        shelf("Künstler:innen", ShelfStyle::Round, items(&data(&r["artists"]))),
+        shelf("Alben", ShelfStyle::Covers, items(&data(&r["albums"]))),
+        songs("Titel", ShelfStyle::Songs, tracks(&data(&r["songs"]))),
+        shelf("Playlists", ShelfStyle::Covers, items(&data(&r["playlists"]))),
+        shelf("Sender", ShelfStyle::Covers, items(&data(&r["stations"]))),
+        songs("Musikvideos", ShelfStyle::Wide, tracks(&data(&r["music-videos"]))),
+    ])))
+}
+
+async fn recommendations(api: &Api) -> Result<Vec<Shelf>> {
+    let v = api.get("/v1/me/recommendations?limit=20&extend=editorialArtwork,plainEditorialNotes").await?;
+    Ok(non_empty(
+        data(&v)
+            .iter()
+            .map(|r| {
+                let a = &r["attributes"];
+                let contents = data(&r["relationships"]["contents"]);
+                let hero = a["display"]["kind"] == "MusicNotesHeroShelf";
+                let list = contents
+                    .iter()
+                    .filter(|c| c["type"] != "songs")
+                    .filter_map(|c| {
+                        let mut item = Item::from_api(c)?;
+                        // Why it's recommended ("Neuerscheinung"), shown on the top picks.
+                        item.badge = c["meta"]["reason"]["stringForDisplay"].as_str().unwrap_or_default().into();
+                        Some(item)
+                    })
+                    .collect();
+                Shelf {
+                    title: a["title"]["stringForDisplay"].as_str().unwrap_or_default().into(),
+                    style: if hero { ShelfStyle::Tall } else { ShelfStyle::Covers },
+                    items: list,
+                    tracks: tracks(&contents.into_iter().filter(|c| c["type"] == "songs").collect::<Vec<_>>()),
+                }
+            })
+            .collect(),
+    ))
 }
 
 async fn artist_page(api: &Api, id: &str) -> Result<ArtistPage> {
+    // Sections in the web player's order; the API leaves out what an artist doesn't have.
+    const VIEWS: &[(&str, &str, ShelfStyle)] = &[
+        ("featured-albums", "Richtungsweisende Alben", ShelfStyle::Large),
+        ("full-albums", "Alben", ShelfStyle::Covers),
+        ("singles", "Singles und EPs", ShelfStyle::Covers),
+        ("live-albums", "Live-Alben", ShelfStyle::Covers),
+        ("compilation-albums", "Compilations", ShelfStyle::Covers),
+        ("appears-on-albums", "Enthalten in", ShelfStyle::Covers),
+        ("featured-playlists", "Playlists", ShelfStyle::Covers),
+        ("top-music-videos", "Musikvideos", ShelfStyle::Wide),
+        ("more-to-hear", "Mehr anhören", ShelfStyle::Episodes),
+        ("more-to-see", "Mehr ansehen", ShelfStyle::Wide),
+        ("similar-artists", "Ähnliche Künstler:innen", ShelfStyle::Round),
+    ];
+    let names: Vec<&str> = VIEWS.iter().map(|v| v.0).collect();
     let path = api.catalog(&format!(
-        "/artists/{id}?views=top-songs,latest-release,full-albums,singles,featured-playlists,similar-artists&extend=editorialArtwork,artistBio"
+        "/artists/{id}?views=top-songs,latest-release,{}&extend=editorialArtwork,artistBio,bornOrFormed,origin",
+        names.join(",")
     ));
     let v = api.get(&path).await?;
     let d = &v["data"][0];
@@ -678,26 +891,30 @@ async fn artist_page(api: &Api, id: &str) -> Result<ArtistPage> {
     let view = |name: &str| data(&d["views"][name]);
     let title = |name: &str, fallback: &str| d["views"][name]["attributes"]["title"].as_str().unwrap_or(fallback).to_string();
     let mut shelves = Vec::new();
-    for (name, fallback, style) in [
-        ("full-albums", "Alben", ShelfStyle::Covers),
-        ("singles", "Singles und EPs", ShelfStyle::Covers),
-        ("featured-playlists", "Playlists", ShelfStyle::Covers),
-        ("similar-artists", "Ähnliche Künstler:innen", ShelfStyle::Round),
-    ] {
-        let list = items(&view(name));
-        if !list.is_empty() {
-            shelves.push(Shelf { title: title(name, fallback), style, items: list, tracks: Vec::new() });
-        }
+    for &(name, fallback, style) in VIEWS {
+        let raw = view(name);
+        let shelf = if style == ShelfStyle::Wide {
+            let videos: Vec<Value> = raw.into_iter().filter(|c| c["type"] == "music-videos").collect();
+            songs(&title(name, fallback), style, tracks(&videos))
+        } else {
+            Shelf { title: title(name, fallback), style, items: items(&raw), tracks: Vec::new() }
+        };
+        shelves.push(shelf);
     }
+    let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
     Ok(ArtistPage {
-        name: a["name"].as_str().unwrap_or_default().into(),
+        name: s(&a["name"]),
+        photo: a["artwork"]["url"].as_str().map(Into::into),
+        born: s(&a["bornOrFormed"]),
+        origin: s(&a["origin"]),
+        genre: s(&a["genreNames"][0]),
         hero: hero.map(Into::into),
         hero_color: ed["bannerUber"]["bgColor"].as_str().or(a["artwork"]["bgColor"].as_str()).map(Into::into),
         logo: ed["musicContentColorLogoTrimmed"]["url"].as_str().map(Into::into),
-        bio: a["artistBio"].as_str().unwrap_or_default().into(),
+        bio: s(&a["artistBio"]),
         latest: items(&view("latest-release")).into_iter().next(),
         top_songs: tracks(&view("top-songs")),
-        shelves,
+        shelves: non_empty(shelves),
     })
 }
 

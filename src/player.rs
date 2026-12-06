@@ -162,7 +162,7 @@ impl Player {
                 album: e["album"].as_str().unwrap_or_default().into(),
                 duration_ms: e["durationMs"].as_u64().unwrap_or(0),
                 artwork: e["artwork"].as_str().map(Into::into),
-                video: false,
+                ..Default::default()
             });
             return;
         };
@@ -212,10 +212,8 @@ impl Player {
             catalog_id: None,
             title: station.name.clone(),
             artist: "Radio".into(),
-            album: String::new(),
-            duration_ms: 0,
             artwork: station.artwork.clone(),
-            video: false,
+            ..Default::default()
         });
         self.call("playStation", &[json!(station.id)]);
         self.station = Some(station);
