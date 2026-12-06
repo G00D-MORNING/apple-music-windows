@@ -1,7 +1,7 @@
 //! Main window, laid out like Apple Music (web / macOS): sidebar, content page, side panel,
 //! floating player pill. Page contents live in `pages.rs`, the side panels in `panels.rs`.
 
-use std::{sync::Arc, time::Duration};
+use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -18,7 +18,7 @@ use crate::{
     player::{Player, PlayerEvent},
     player_bar::{Panel, Panels, PlayerBar},
     token,
-    ui::{u, Tint, caption_buttons, color, h_flex, hex, icon, round_button, v_flex},
+    ui::{u, Tint, caption_buttons, color, h_flex, hex, icon, rim_button, round_button, v_flex},
 };
 
 actions!(amr, [TogglePlay, NextTrack, PreviousTrack, VolumeUp, VolumeDown, FocusSearch, GoBack]);
@@ -159,8 +159,14 @@ pub struct AppView {
     panel_anim: usize,
     last_panel: Option<Panel>,
     closing: Option<Panel>,
+    /// The music video view is shown (opens by itself when a video starts).
+    pub(crate) video_open: bool,
+    /// Where the player view was last put (None = hidden).
+    video_area: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// The side panel's edge is being dragged.
     pub(crate) panel_drag: bool,
+    /// The open page's animated cover (one at a time).
+    pub(crate) motion: Option<Entity<crate::motion::MotionView>>,
     search_debounce: Option<Task<()>>,
     /// Track list of the open collection; recreated per page so each opens at the top.
     pub(crate) list: ListState,
@@ -214,6 +220,10 @@ impl AppView {
             if now != this.now || p.authorized == Some(false) || queue_open {
                 let track_changed = now.0 != this.now.0;
                 this.now = now;
+                // A music video starting brings up its picture, like the Mac app.
+                if track_changed {
+                    this.video_open = p.current().is_some_and(|t| t.video);
+                }
                 if track_changed {
                     this.load_lyrics(cx);
                 }
@@ -329,6 +339,9 @@ impl AppView {
             last_panel: None,
             closing: None,
             panel_drag: false,
+            motion: None,
+            video_open: false,
+            video_area: Rc::default(),
             search_debounce: None,
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             list_key: (String::new(), 0),
@@ -354,6 +367,8 @@ impl AppView {
                 let _ = window.update(cx, |_, window, cx| search.update(cx, |s, cx| s.focus(window, cx)));
             });
         }
+        // Going somewhere else tucks the video away (it keeps playing; the pill brings it back).
+        self.video_open = false;
         self.history.push(std::mem::replace(&mut self.route, route));
         self.page_anim += 1;
         self.load_route(cx);
@@ -362,6 +377,7 @@ impl AppView {
 
     /// A sidebar tab clicked while open: back to its start (top of the page, empty search).
     fn reset_tab(&mut self, cx: &mut Context<Self>) {
+        self.video_open = false;
         self.page_gen += 1;
         self.page_anim += 1;
         self.sort = (SortKey::Default, false);
@@ -503,7 +519,12 @@ impl AppView {
     // ── Sidebar ────────────────────────────────────────────────────────────────────────────
 
     fn nav_row(&self, id: impl Into<ElementId>, route: Route, leading: AnyElement, label: SharedString, indent: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let selected = self.route == route;
+        self.row(id, self.route == route, leading, label, indent)
+            .on_click(cx.listener(move |this, _, _, cx| if this.route == route { this.reset_tab(cx) } else { this.navigate(route.clone(), cx) }))
+    }
+
+    /// A sidebar row (symbol or artwork, label) without its click action.
+    fn row(&self, id: impl Into<ElementId>, selected: bool, leading: AnyElement, label: SharedString, indent: bool) -> Stateful<Div> {
         h_flex()
             .id(id)
             .flex_none()
@@ -518,7 +539,6 @@ impl AppView {
             .when(!selected, |d| d.hover(|s| s.bg(color::hover())))
             .child(div().w(u(20.)).flex().justify_center().child(leading))
             .child(div().flex_1().min_w_0().truncate().child(label))
-            .on_click(cx.listener(move |this, _, _, cx| if this.route == route { this.reset_tab(cx) } else { this.navigate(route.clone(), cx) }))
     }
 
     fn nav(&self, id: &'static str, route: Route, symbol: &'static str, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -540,7 +560,12 @@ impl AppView {
             Kind::Artist => Route::Artist(item.catalog_id.clone().unwrap_or_else(|| item.id.clone())),
             _ => Route::Collection(item.id.clone()),
         };
-        self.nav_row(id, route, leading, item.name.clone().into(), true, cx)
+        if item.kind != Kind::Song {
+            return self.nav_row(id, route, leading, item.name.clone().into(), true, cx);
+        }
+        // A pinned song has no page: clicking it plays it.
+        let it = item.clone();
+        self.row(id, false, leading, item.name.clone().into(), true).on_click(cx.listener(move |this, _, _, cx| this.open_item(&it, cx)))
     }
 
     fn sidebar(&self, tint: Tint, cx: &mut Context<Self>) -> impl IntoElement {
@@ -577,6 +602,7 @@ impl AppView {
                             p2.update(cx, |p, cx| p.play_shuffled(t, cx));
                         }
                     }));
+                let menu = crate::pages::pin_entry(menu.separator(), &it, &lib, cx);
                 if it.can_edit { crate::pages::playlist_edit_items(menu.separator(), &it, &lib) } else { menu }
             }));
         }
@@ -701,6 +727,48 @@ impl AppView {
                     menu.item(PopupMenuItem::new(tr("Einstellungen …")).on_click(move |_, window, cx| crate::dialogs::settings(p1.clone(), window, cx)))
                         .item(PopupMenuItem::new(tr("Equalizer …")).on_click(move |_, window, cx| crate::dialogs::equalizer(p2.clone(), window, cx)))
                 }),
+        )
+    }
+
+    /// The playing music video over the page: black backdrop, the player view moved on top of it.
+    fn video_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let show = self.video_open && self.player.read(cx).current().is_some_and(|t| t.video);
+        if !show {
+            if self.video_area.take().is_some() {
+                self.player.read(cx).set_video_area(None);
+            }
+            return None;
+        }
+        let (player, applied) = (self.player.clone(), self.video_area.clone());
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .bg(black())
+                .occlude()
+                .child(
+                    // Leaves the toolbar and the player pill free: the view covers what's under it.
+                    div().absolute().top(u(56.)).bottom(u(96.)).left(u(24.)).right(u(24.)).child(
+                        canvas(|_, _, _| {}, move |bounds, _, _, cx| {
+                            if applied.get() != Some(bounds) {
+                                applied.set(Some(bounds));
+                                player.read(cx).set_video_area(Some(bounds));
+                            }
+                        })
+                        .size_full(),
+                    ),
+                )
+                .child(
+                    rim_button("video-close", "chevron.down", 30., 13.)
+                        .absolute()
+                        .top(u(10.))
+                        .left(u(56.))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.video_open = false;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
         )
     }
 
@@ -928,6 +996,7 @@ impl Render for AppView {
         let animate = self.player.read(cx).settings.animations;
         let panel_w = self.player.read(cx).settings.panel_width;
         let side = panel.or(self.closing).map(|p| self.panel(p, panel.is_none(), self.panel_anim, animate, cx));
+        let video = self.video_view(cx);
         let toolbar = self.toolbar(panel.is_some(), cx);
         // New pages fade in instead of popping.
         let content = div().size_full().child(content);
@@ -972,7 +1041,7 @@ impl Render for AppView {
                     .bg(tint.main)
                     .flex()
                     // The toolbar belongs to the page column, so it never covers the side panel.
-                    .child(div().relative().flex_1().min_w_0().h_full().child(content).child(toolbar))
+                    .child(div().relative().flex_1().min_w_0().h_full().child(content).child(toolbar).children(video))
                     .children(side)
                     .child(caption_buttons(window))
                     .child(

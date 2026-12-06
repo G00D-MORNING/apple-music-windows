@@ -274,6 +274,7 @@ impl Render for SettingsView {
                         .child(row(tr("Sprache"), language.into_any_element()))
                         .child(row(tr("Darstellungsgröße"), zoom.into_any_element()))
                         .child(row(tr("Animationen"), Switch::new("animations").checked(s.animations).on_click(set(|s, on| s.animations = on)).into_any_element()))
+                        .child(row(tr("Animierte Cover"), Switch::new("motion").checked(s.motion).on_click(set(|s, on| s.motion = on)).into_any_element()))
                         .child(section(tr("Wiedergabe")))
                         .child(row(
                             tr("Hohe Audioqualität (256 kbit/s)"),

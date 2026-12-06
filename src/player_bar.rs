@@ -358,6 +358,15 @@ impl Render for PlayerBar {
                 h_flex()
                     .gap(u(1.))
                     .child(self.more_menu(track.clone(), favourite))
+                    .when(track.as_ref().is_some_and(|t| t.video), |d| {
+                        let app = self.app.clone();
+                        d.child(control("video", "tv.fill", 14., true, false).on_click(move |_, _, cx| {
+                            let _ = app.update(cx, |app, cx| {
+                                app.video_open = !app.video_open;
+                                cx.notify();
+                            });
+                        }))
+                    })
                     .child(control("lyrics", "quote.bubble", 15., has_lyrics || open == Some(Panel::Lyrics), open == Some(Panel::Lyrics)).on_click(panel(Panel::Lyrics)))
                     .child(control("queue", "list.bullet", 15., true, open == Some(Panel::Queue)).on_click(panel(Panel::Queue)))
                     .child(control("mute", volume_icon, 14., true, false).on_click(on(Player::toggle_mute)))

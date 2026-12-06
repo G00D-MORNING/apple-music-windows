@@ -65,6 +65,9 @@ pub struct ArtistPage {
     pub origin: String,
     #[serde(default)]
     pub genre: String,
+    /// Animated hero (HLS playlist), when Apple has one.
+    #[serde(default)]
+    pub motion: Option<String>,
     /// Wide hero image (editorial banner), falls back to the artist photo.
     pub hero: Option<String>,
     pub hero_color: Option<String>,
@@ -218,8 +221,8 @@ impl Library {
     /// Full details of a playlist/album (page color, description, release date, copyright),
     /// which list endpoints leave out. Cached, so the page color is there instantly next time.
     pub fn refresh_item(&mut self, item: &Item, cx: &mut Context<Self>) {
-        // item3: cached with the animated-cover color.
-        let key = format!("item3-{}", item.id);
+        // item4: cached with the animated cover and its color.
+        let key = format!("item4-{}", item.id);
         if !self.fresh.insert(key.clone()) {
             return;
         }
@@ -258,6 +261,7 @@ impl Library {
             if let Some(c) = catalog {
                 // The web player uses the catalog color even when the library copy has its own.
                 full.bg_color = c.bg_color.or(full.bg_color);
+                full.motion = full.motion.or(c.motion);
                 for (mine, theirs) in [
                     (&mut full.subtitle, c.subtitle),
                     (&mut full.description, c.description),
@@ -562,6 +566,30 @@ impl Library {
         cx.notify();
         let path = format!("/v1/me/library/songs/{id}");
         self.write("delete song", cx, async move |api| api.delete(&path).await, |_, _| {});
+    }
+
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.pins.iter().any(|p| p.id == id)
+    }
+
+    /// Pin or unpin a library item in the sidebar ("Angepinnt"; Apple allows six).
+    pub fn set_pinned(&mut self, item: Item, on: bool, cx: &mut Context<Self>) {
+        // The sidebar changes at once; the refresh afterwards corrects it if Apple refused.
+        self.pins.retain(|p| p.id != item.id);
+        if on {
+            self.pins.push(item.clone());
+        }
+        cx.notify();
+        let Some(api) = self.api.clone() else { return };
+        let path = format!("/v1/me/library/pins/{}", item.id);
+        cx.spawn(async move |this, cx| {
+            let result = if on { api.post(&path, None).await } else { api.delete(&path).await };
+            if let Err(err) = result {
+                eprintln!("library: pin: {err:#}");
+            }
+            let _ = this.update(cx, |this, cx| this.refresh_list("pins-v2", "/v1/me/library/pins".into(), true, cx));
+        })
+        .detach();
     }
 
     pub fn in_library(&self, catalog_id: &str) -> bool {
@@ -911,7 +939,7 @@ async fn artist_page(api: &Api, id: &str) -> Result<ArtistPage> {
     ];
     let names: Vec<&str> = VIEWS.iter().map(|v| v.0).collect();
     let path = api.catalog(&format!(
-        "/artists/{id}?views=top-songs,latest-release,{}&extend=editorialArtwork,artistBio,bornOrFormed,origin",
+        "/artists/{id}?views=top-songs,latest-release,{}&extend=editorialArtwork,editorialVideo,artistBio,bornOrFormed,origin",
         names.join(",")
     ));
     let v = api.get(&path).await?;
@@ -939,6 +967,10 @@ async fn artist_page(api: &Api, id: &str) -> Result<ArtistPage> {
         born: s(&a["bornOrFormed"]),
         origin: s(&a["origin"]),
         genre: s(&a["genreNames"][0]),
+        motion: a["editorialVideo"]["motionArtistFullscreen16x9"]["video"]
+            .as_str()
+            .or(a["editorialVideo"]["motionArtistWide16x9"]["video"].as_str())
+            .map(Into::into),
         hero: hero.map(Into::into),
         hero_color: ed["bannerUber"]["bgColor"].as_str().or(a["artwork"]["bgColor"].as_str()).map(Into::into),
         logo: ed["musicContentColorLogoTrimmed"]["url"].as_str().map(Into::into),

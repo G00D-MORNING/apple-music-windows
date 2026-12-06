@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use futures::StreamExt as _;
-use gpui_kit::{Context, EventEmitter, Window};
+use gpui_kit::{Bounds, Context, EventEmitter, Pixels, Window};
 use serde_json::{Value, json};
 
 use crate::{
@@ -435,6 +435,12 @@ impl Player {
                 self.set_volume(0.0, cx);
                 self.muted_volume = Some(before.max(0.05));
             }
+        }
+    }
+
+    pub fn set_video_area(&self, area: Option<Bounds<Pixels>>) {
+        if let Some(engine) = &self.engine {
+            engine.set_video_area(area);
         }
     }
 

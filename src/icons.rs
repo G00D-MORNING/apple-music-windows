@@ -65,6 +65,8 @@ const SYMBOLS: &[(&str, u32)] = &[
     ("hand.thumbsdown", 0x100281),
     ("trash", 0x100211),
     ("star.slash", 0x1002c7),
+    ("pin.slash", 0x1003a8),
+    ("tv.fill", 0x1004b6),
     ("rectangle.stack.badge.plus", 0x1003f1),
 ];
 

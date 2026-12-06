@@ -8,6 +8,7 @@ mod icons;
 mod i18n;
 mod images;
 mod library;
+mod motion;
 mod pages;
 mod panels;
 mod player;

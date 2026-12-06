@@ -50,6 +50,8 @@ pub struct Settings {
     /// UI size; 0.8 matches the web player at the browser zoom the user compares with.
     pub zoom: f32,
     pub animations: bool,
+    /// Animated covers and artist heroes.
+    pub motion: bool,
     /// UI language code ("de", "en", "es", "fr", "zh").
     pub language: String,
     /// 256 kbit/s instead of 64.
@@ -69,6 +71,7 @@ impl Default for Settings {
             volume: 1.0,
             zoom: 0.8,
             animations: true,
+            motion: true,
             language: "de".into(),
             high_quality: true,
             panel_width: 330.,

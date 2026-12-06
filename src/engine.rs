@@ -59,6 +59,21 @@ impl Engine {
         let _ = self.webview.focus_parent();
     }
 
+    /// Show the page (a playing music video) over `area` of the window, or hide it again.
+    pub fn set_video_area(&self, area: Option<gpui_kit::Bounds<gpui_kit::Pixels>>) {
+        let rect = match area {
+            Some(b) => Rect {
+                position: wry::dpi::LogicalPosition::new(f32::from(b.origin.x), f32::from(b.origin.y)).into(),
+                size: wry::dpi::LogicalSize::new(f32::from(b.size.width), f32::from(b.size.height)).into(),
+            },
+            // Hidden like at start: 1x1 just outside the window (0x0 would stall media).
+            None => Rect { position: wry::dpi::LogicalPosition::new(-4, -4).into(), size: wry::dpi::LogicalSize::new(1, 1).into() },
+        };
+        if let Err(err) = self.webview.set_bounds(rect) {
+            eprintln!("engine: video area: {err}");
+        }
+    }
+
     /// Calls `window.amr.<method>(...args)` in the page.
     pub fn call(&self, method: &str, args: &[serde_json::Value]) {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();

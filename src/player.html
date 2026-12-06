@@ -1,6 +1,13 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>engine</title>
+<style>
+  /* Music videos play in here; the app moves the (otherwise hidden) view over its video area. */
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #video { position: fixed; inset: 0; }
+  #video video { width: 100%; height: 100%; object-fit: contain; }
+</style>
+<div id="video"></div>
 <script>
 // Hidden audio engine. Served as https://amr.apple.com/ so the web player token
 // (root_https_origin: apple.com) and Apple's CORS accept us. AMR_DEV_TOKEN is injected by Rust.
@@ -14,6 +21,7 @@ document.addEventListener('musickitloaded', async () => {
       developerToken: window.AMR_DEV_TOKEN,
       app: { name: 'AppleMusicRust', build: '0.2.0' },
     });
+    music.videoContainerElement = document.getElementById('video');
     const E = MusicKit.Events;
     music.addEventListener(E.playbackStateDidChange, () =>
       send('state', { state: MusicKit.PlaybackStates[music.playbackState] }));

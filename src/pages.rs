@@ -112,7 +112,20 @@ impl AppView {
         }
     }
 
+    /// The animated cover for `url` at `px` device pixels; leaving the page stops it.
+    fn motion_view(&mut self, url: Option<String>, px: f32, cover: bool, radius: f32, cx: &mut Context<Self>) -> Option<AnyView> {
+        match url.filter(|_| self.player.read(cx).settings.motion) {
+            Some(url) if self.motion.as_ref().is_some_and(|m| m.read(cx).url == url) => {}
+            Some(url) => self.motion = Some(cx.new(|cx| crate::motion::MotionView::new(url, px as u32, cover, radius, cx))),
+            None => self.motion = None,
+        }
+        self.motion.clone().map(Into::into)
+    }
+
     pub(crate) fn page(&mut self, tint: Tint, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if !matches!(self.route, Route::Collection(_) | Route::Artist(_)) {
+            self.motion = None;
+        }
         let lib = self.library.read(cx);
         let page = |key: &str| lib.page(key);
         match self.route.clone() {
@@ -184,7 +197,9 @@ impl AppView {
         let mut ctx = self.ctx(window, cx);
         ctx.playlist = (item.library && item.can_edit).then(|| item.id.clone());
         let in_library = item.library || self.library.read(cx).in_library(&item.id);
-        let header = Header { art: item.artwork.as_deref().and_then(|a| images::image(a, 270, cx)), item: item.clone(), tracks: tracks.clone(), in_library };
+        let px = 270. * self.player.read(cx).settings.zoom * window.scale_factor();
+        let motion = self.motion_view(item.motion.clone(), px, false, 8., cx);
+        let header = Header { art: item.artwork.as_deref().and_then(|a| images::image(a, 270, cx)), item: item.clone(), tracks: tracks.clone(), in_library, motion };
         let mode = if item.kind == Kind::Album { RowMode::Album } else { RowMode::Playlist };
         let now = self.now.0.clone();
         let failed = self.library.read(cx).failed(id);
@@ -552,6 +567,7 @@ impl AppView {
         let hero_h = (main_w * 0.3).clamp(340., 640.).round();
         let fw = fetch_px(main_w);
         let hero = a.hero.as_deref().and_then(|u| images::image_wh(&cropped(u), fw, (fw as f32 * hero_h / main_w) as u32, cx));
+        let motion = self.motion_view(a.motion.clone(), main_w * self.player.read(cx).settings.zoom * window.scale_factor(), true, 0., cx);
         // The name logo is a transparent PNG; as JPG it would get a white box.
         let logo = a.logo.as_deref().and_then(|u| images::image_wh(&u.replace("{f}", "png").replace("bb.jpg", "bb.png"), 600, 200, cx));
         let top = Arc::new(a.top_songs.clone());
@@ -580,6 +596,7 @@ impl AppView {
                     .h(u(hero_h))
                     .overflow_hidden()
                     .when_some(hero, |d, h| d.child(img(h).size_full().object_fit(ObjectFit::Cover)))
+                    .when_some(motion, |d, m| d.child(div().absolute().inset_0().child(m)))
                     // Fade the photo into the page color, like Apple's hero.
                     .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(tint.main.opacity(0.0), 0.4), linear_color_stop(tint.main, 1.0))))
                     // Darken the top so toolbar and window buttons stay visible on bright photos.
@@ -810,6 +827,8 @@ struct Header {
     tracks: Option<Arc<Vec<Track>>>,
     art: Option<ImageSource>,
     in_library: bool,
+    /// Animated cover drawn over the static one once it has frames.
+    motion: Option<AnyView>,
 }
 
 impl Header {
@@ -839,7 +858,13 @@ impl Header {
                     .pt(u(TOP))
                     .pb(u(40.))
                     .gap(u(32.))
-                    .child(artwork_box(270., 270., 8., self.art.clone()).shadow_2xl())
+                    .child(
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(artwork_box(270., 270., 8., self.art.clone()).shadow_2xl())
+                            .when_some(self.motion.clone(), |d, m| d.child(div().absolute().inset_0().child(m))),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
@@ -1067,6 +1092,8 @@ pub fn track_menu(menu: PopupMenu, track: &Track, ctx: &Ctx, window: &mut Window
     let fav = lib_ref.is_favourite(track);
     let link = lib_ref.song_url(track);
     let in_library = track.id.starts_with("i.");
+    let pin = Item { id: track.id.clone(), kind: Kind::Song, library: true, name: track.title.clone(), subtitle: track.artist.clone(), artwork: track.artwork.clone(), ..Default::default() };
+    let menu = if in_library { pin_entry(menu, &pin, &ctx.library, cx).separator() } else { menu };
     let t = track.clone();
     let (p1, p2, t1, t2) = (ctx.player.clone(), ctx.player.clone(), t.clone(), t.clone());
     let menu = menu
@@ -1125,6 +1152,26 @@ pub fn go_to(library: &Entity<Library>, app: &WeakEntity<AppView>, track: &Track
     .detach();
 }
 
+/// "Playlist anpinnen" / "… loslösen" for library items, like the web player's menus.
+pub fn pin_entry(menu: PopupMenu, item: &Item, library: &Entity<Library>, cx: &App) -> PopupMenu {
+    if !item.library {
+        return menu;
+    }
+    let pinned = library.read(cx).is_pinned(&item.id);
+    let label = match (item.kind, pinned) {
+        (Kind::Playlist, false) => "Playlist anpinnen",
+        (Kind::Playlist, true) => "Playlist loslösen",
+        (Kind::Album, false) => "Album anpinnen",
+        (Kind::Album, true) => "Album loslösen",
+        (Kind::Artist, false) => "Künstler:in anpinnen",
+        (Kind::Artist, true) => "Künstler:in loslösen",
+        (_, false) => "Titel anpinnen",
+        (_, true) => "Titel loslösen",
+    };
+    let (lib, it) = (library.clone(), item.clone());
+    menu.item(menu_item(tr(label), if pinned { "pin.slash" } else { "pin" }).on_click(move |_, _, cx| lib.update(cx, |l, cx| l.set_pinned(it.clone(), !pinned, cx))))
+}
+
 /// Right-click / "…" menu of a card.
 pub fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let link = ctx.library.read(cx).item_url(item);
@@ -1134,6 +1181,7 @@ pub fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, c
             copy_link(menu.item(menu_item(tr("Sender starten"), "dot.radiowaves.left.and.right").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(item.clone(), cx)))), link, &name)
         }
         Kind::Artist => {
+            let menu = pin_entry(menu, item, &ctx.library, cx);
             let (lib, id) = (ctx.library.clone(), item.catalog_id.clone().unwrap_or_else(|| item.id.clone()));
             copy_link(menu.item(menu_item(tr("Favorit:in"), "star").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", id.clone(), cx)))), link, &item.name)
         }
@@ -1164,6 +1212,7 @@ pub fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, c
 
 /// Library / playlist / favourite entries shared by card menus and the toolbar "…" of a page.
 fn collection_items(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let menu = pin_entry(menu, item, &ctx.library, cx);
     let menu = if item.library {
         menu
     } else {

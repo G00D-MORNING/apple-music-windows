@@ -212,6 +212,9 @@ pub struct Item {
     pub explicit: bool,
     #[serde(default)]
     pub count: u32,
+    /// Animated cover (HLS playlist), when Apple has one.
+    #[serde(default)]
+    pub motion: Option<String>,
 }
 
 impl Item {
@@ -271,6 +274,10 @@ impl Item {
             copyright: s(&a["copyright"]),
             explicit: a["contentRating"] == "explicit",
             count: a["trackCount"].as_u64().unwrap_or(0) as u32,
+            motion: a["editorialVideo"]["motionDetailSquare"]["video"]
+                .as_str()
+                .or(a["editorialVideo"]["motionSquareVideo1x1"]["video"].as_str())
+                .map(Into::into),
         })
     }
 

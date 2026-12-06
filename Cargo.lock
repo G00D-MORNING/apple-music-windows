@@ -282,6 +282,7 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
+ "smallvec",
  "smol",
  "windows 0.62.2",
  "winresource",
