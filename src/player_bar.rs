@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 
+use crate::i18n::{tr};
 use crate::{
     images,
     library::Library,
@@ -204,22 +205,22 @@ impl PlayerBar {
                     let (lib1, lib2, lib3, t1, t2, t3, t4) = (library.clone(), library.clone(), library.clone(), t.clone(), t.clone(), t.clone(), t.clone());
                     let (app1, app2) = (app.clone(), app.clone());
                     let (lib4, t5) = (library.clone(), t.clone());
-                    menu.item(menu_item(if favourite { "Favoriten widerrufen" } else { "Favorit:in" }, if favourite { "star.slash" } else { "star" }).on_click(move |_, _, cx| {
+                    menu.item(menu_item(if favourite { tr("Favoriten widerrufen") } else { tr("Favorit:in") }, if favourite { "star.slash" } else { "star" }).on_click(move |_, _, cx| {
                         lib1.update(cx, |l, cx| l.favourite(&t1, !favourite, cx))
                     }))
-                    .item(menu_item("Teilen", "square.and.arrow.up").on_click(move |_, window, cx| {
+                    .item(menu_item(tr("Teilen"), "square.and.arrow.up").on_click(move |_, window, cx| {
                         if let Some(url) = lib4.read(cx).song_url(&t5) {
                             crate::share::share(window, &t5.title, &url);
                         }
                     }))
-                    .item(menu_item("Link kopieren", "link").on_click(move |_, _, cx| {
+                    .item(menu_item(tr("Link kopieren"), "link").on_click(move |_, _, cx| {
                         if let Some(url) = lib2.read(cx).song_url(&t2) {
                             cx.write_to_clipboard(ClipboardItem::new_string(url));
                         }
                     }))
                     .separator()
-                    .item(PopupMenuItem::new("Zum Album").on_click(move |_, _, cx| crate::pages::go_to(&lib3, &app1, &t3, false, cx)))
-                    .item(PopupMenuItem::new("Zum/zur Künstler:in").on_click({
+                    .item(PopupMenuItem::new(tr("Zum Album")).on_click(move |_, _, cx| crate::pages::go_to(&lib3, &app1, &t3, false, cx)))
+                    .item(PopupMenuItem::new(tr("Zum/zur Künstler:in")).on_click({
                         let lib = library.clone();
                         move |_, _, cx| crate::pages::go_to(&lib, &app2, &t4, true, cx)
                     }))
@@ -227,8 +228,8 @@ impl PlayerBar {
                 }
                 None => menu,
             };
-            menu.item(PopupMenuItem::new("Equalizer …").on_click(move |_, window, cx| crate::dialogs::equalizer(p_eq.clone(), window, cx)))
-                .item(PopupMenuItem::new("Autoplay").checked(autoplay).on_click(move |_, _, cx| p_auto.update(cx, |p, cx| p.toggle_autoplay(cx))))
+            menu.item(PopupMenuItem::new(tr("Equalizer …")).on_click(move |_, window, cx| crate::dialogs::equalizer(p_eq.clone(), window, cx)))
+                .item(PopupMenuItem::new(tr("Autoplay")).checked(autoplay).on_click(move |_, _, cx| p_auto.update(cx, |p, cx| p.toggle_autoplay(cx))))
         })
     }
 }

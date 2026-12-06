@@ -10,6 +10,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::i18n::{tr};
 use crate::{
     player::Player,
     settings::{BANDS, PRESETS},
@@ -130,7 +131,7 @@ impl Render for EqView {
                             })
                         }),
                     )
-                    .child(div().text_size(u(13.)).child("Ein"))
+                    .child(div().text_size(u(13.)).child(tr("Ein")))
                     .child(div().flex_1())
                     .child(Button::new("preset").outline().label(s.eq_preset.clone()).dropdown_menu(move |mut menu, _, _| {
                         for (name, values) in PRESETS {
@@ -143,6 +144,6 @@ impl Render for EqView {
                     })),
             )
             .child(h_flex().justify_between().px_2().children(bands))
-            .when(!on, |d| d.child(div().text_size(u(12.)).text_color(color::text3()).child("Der Equalizer ist aus.")))
+            .when(!on, |d| d.child(div().text_size(u(12.)).text_color(color::text3()).child(tr("Der Equalizer ist aus."))))
     }
 }

@@ -1,4 +1,4 @@
-﻿//! Invisible WebView2 running MusicKit JS: the only thing that can play Apple Music's DRM streams.
+//! Invisible WebView2 running MusicKit JS: the only thing that can play Apple Music's DRM streams.
 //! Rust sends commands via `evaluate_script`; the page reports back as JSON over the IPC channel.
 
 use std::borrow::Cow;

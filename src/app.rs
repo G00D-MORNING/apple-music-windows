@@ -9,6 +9,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::i18n::{tr, trf};
 use crate::{
     api::{Api, Item, Kind, Track},
     images,
@@ -122,12 +123,12 @@ impl Route {
     /// Library pages show their name centered in the toolbar, like the web player.
     fn toolbar_title(&self) -> Option<&'static str> {
         Some(match self {
-            Route::Albums => "Alben",
-            Route::Artists => "Künstler",
-            Route::Songs => "Titel",
-            Route::MusicVideos => "Musikvideos",
-            Route::AllPlaylists => "Alle Playlists",
-            Route::RecentlyAdded => "Zuletzt hinzugefügt",
+            Route::Albums => tr("Alben"),
+            Route::Artists => tr("Künstler"),
+            Route::Songs => tr("Titel"),
+            Route::MusicVideos => tr("Musikvideos"),
+            Route::AllPlaylists => tr("Alle Playlists"),
+            Route::RecentlyAdded => tr("Zuletzt hinzugefügt"),
             _ => return None,
         })
     }
@@ -144,11 +145,11 @@ pub struct AppView {
     pins_open: bool,
     pub(crate) search: Entity<InputState>,
     pub(crate) search_term: String,
-    /// Search "Deine Mediathek" instead of Apple Music.
+    /// Search tr("Deine Mediathek") instead of Apple Music.
     pub(crate) search_library: bool,
     /// Column sort of list pages.
     pub(crate) sort: (SortKey, bool),
-    /// Selected artist on the library's "Künstler" page.
+    /// Selected artist on the library's tr("Künstler") page.
     pub(crate) artist_sel: Option<String>,
     /// Bumped when a sidebar tab is clicked again: its page starts over (scroll, search).
     pub(crate) page_gen: usize,
@@ -179,7 +180,7 @@ impl AppView {
         let panels = cx.new(|_| Panels { open: None });
         let app = cx.entity().downgrade();
         let bar = cx.new(|cx| PlayerBar::new(player.clone(), panels.clone(), library.clone(), app, cx));
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Suchen"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Suchen")));
 
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe(&panels, |this, panels, cx| {
@@ -379,7 +380,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// Page key of the current search ("Apple Music" or "Deine Mediathek").
+    /// Page key of the current search ("Apple Music" or tr("Deine Mediathek")).
     pub(crate) fn search_key(&self) -> String {
         format!("{}:{}", if self.search_library { "libsearch" } else { "search" }, self.search_term)
     }
@@ -525,7 +526,7 @@ impl AppView {
         self.nav_row(id, route, leading, label.into(), false, cx)
     }
 
-    /// Pinned item: its artwork, like the web player's "Angepinnt".
+    /// Pinned item: its artwork, like the web player's tr("Angepinnt").
     fn pin_row(&self, id: impl Into<ElementId>, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
         let art = item.artwork.as_deref().and_then(|a| images::image(a, 20, cx));
         let round = item.kind == Kind::Artist;
@@ -566,12 +567,12 @@ impl AppView {
                 let tracks = lib.read(cx).tracks(&it.id);
                 let (p1, p2, t1, t2) = (player.clone(), player.clone(), tracks.clone(), tracks);
                 let menu = menu
-                    .item(PopupMenuItem::new("Wiedergabe").disabled(t1.is_none()).on_click(move |_, _, cx| {
+                    .item(PopupMenuItem::new(tr("Wiedergabe")).disabled(t1.is_none()).on_click(move |_, _, cx| {
                         if let Some(t) = t1.clone() {
                             p1.update(cx, |p, cx| p.play(t, 0, cx));
                         }
                     }))
-                    .item(PopupMenuItem::new("Zufällige Wiedergabe").disabled(t2.is_none()).on_click(move |_, _, cx| {
+                    .item(PopupMenuItem::new(tr("Zufällige Wiedergabe")).disabled(t2.is_none()).on_click(move |_, _, cx| {
                         if let Some(t) = t2.clone() {
                             p2.update(cx, |p, cx| p.play_shuffled(t, cx));
                         }
@@ -612,11 +613,11 @@ impl AppView {
                     .pb_3()
                     .gap(u(1.))
                     .overflow_y_scroll()
-                    .child(self.nav("n-search", Route::Search, "magnifyingglass", "Suchen", cx))
-                    .child(self.nav("n-home", Route::Home, "house", "Startseite", cx))
-                    .child(self.nav("n-new", Route::New, "square.grid.2x2", "Neu", cx))
-                    .child(self.nav("n-radio", Route::Radio, "dot.radiowaves.left.and.right", "Radio", cx))
-                    .child(section("Mediathek"))
+                    .child(self.nav("n-search", Route::Search, "magnifyingglass", tr("Suchen"), cx))
+                    .child(self.nav("n-home", Route::Home, "house", tr("Startseite"), cx))
+                    .child(self.nav("n-new", Route::New, "square.grid.2x2", tr("Neu"), cx))
+                    .child(self.nav("n-radio", Route::Radio, "dot.radiowaves.left.and.right", tr("Radio"), cx))
+                    .child(section(tr("Mediathek")))
                     .child(
                         h_flex()
                             .id("pins")
@@ -631,25 +632,25 @@ impl AppView {
                             // Disclosure triangle left of the symbol, as on the web.
                             .child(div().absolute().left(u(-9.)).text_color(color::text3()).child(icon(if self.pins_open { "arrowtriangle.down.fill" } else { "arrowtriangle.right.fill" }, 7.)))
                             .child(div().w(u(20.)).flex().justify_center().child(icon("pin", 15.).text_color(color::accent())))
-                            .child(div().flex_1().child("Angepinnt"))
+                            .child(div().flex_1().child(tr("Angepinnt")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.pins_open = !this.pins_open;
                                 cx.notify();
                             })),
                     )
                     .children(pin_rows)
-                    .child(self.nav("n-recent", Route::RecentlyAdded, "clock", "Zuletzt hinzugefügt", cx))
-                    .child(self.nav("n-artists", Route::Artists, "music.mic", "Künstler", cx))
-                    .child(self.nav("n-albums", Route::Albums, "square.stack", "Alben", cx))
-                    .child(self.nav("n-songs", Route::Songs, "music.note", "Titel", cx))
-                    .child(self.nav("n-videos", Route::MusicVideos, "tv", "Musikvideos", cx))
-                    .child(self.nav("n-foryou", Route::MadeForYou, "person.crop.square", "Für dich zusammengestellt", cx))
+                    .child(self.nav("n-recent", Route::RecentlyAdded, "clock", tr("Zuletzt hinzugefügt"), cx))
+                    .child(self.nav("n-artists", Route::Artists, "music.mic", tr("Künstler"), cx))
+                    .child(self.nav("n-albums", Route::Albums, "square.stack", tr("Alben"), cx))
+                    .child(self.nav("n-songs", Route::Songs, "music.note", tr("Titel"), cx))
+                    .child(self.nav("n-videos", Route::MusicVideos, "tv", tr("Musikvideos"), cx))
+                    .child(self.nav("n-foryou", Route::MadeForYou, "person.crop.square", tr("Für dich zusammengestellt"), cx))
                     .child(
                         h_flex()
                             .group("pl-header")
                             .flex_none()
                             .pr_1()
-                            .child(section("Playlists"))
+                            .child(section(tr("Playlists")))
                             .child(div().flex_1())
                             .child(
                                 div()
@@ -667,11 +668,11 @@ impl AppView {
                                     .child(icon("plus", 11.))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let lib = this.library.clone();
-                                        crate::dialogs::prompt("Neue Playlist", "Erstellen", "", window, cx, move |name, cx| lib.update(cx, |l, cx| l.create_playlist(name, Vec::new(), cx)));
+                                        crate::dialogs::prompt(tr("Neue Playlist"), tr("Erstellen"), "", window, cx, move |name, cx| lib.update(cx, |l, cx| l.create_playlist(name, Vec::new(), cx)));
                                     })),
                             ),
                     )
-                    .child(self.nav("n-all", Route::AllPlaylists, "square.grid.3x2", "Alle Playlists", cx))
+                    .child(self.nav("n-all", Route::AllPlaylists, "square.grid.3x2", tr("Alle Playlists"), cx))
                     .children(fav_row)
                     .children(playlist_rows),
             )
@@ -697,8 +698,8 @@ impl AppView {
                 )
                 .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                     let (p1, p2) = (player.clone(), player.clone());
-                    menu.item(PopupMenuItem::new("Einstellungen …").on_click(move |_, window, cx| crate::dialogs::settings(p1.clone(), window, cx)))
-                        .item(PopupMenuItem::new("Equalizer …").on_click(move |_, window, cx| crate::dialogs::equalizer(p2.clone(), window, cx)))
+                    menu.item(PopupMenuItem::new(tr("Einstellungen …")).on_click(move |_, window, cx| crate::dialogs::settings(p1.clone(), window, cx)))
+                        .item(PopupMenuItem::new(tr("Equalizer …")).on_click(move |_, window, cx| crate::dialogs::equalizer(p2.clone(), window, cx)))
                 }),
         )
     }
@@ -767,7 +768,7 @@ impl AppView {
                     .border_color(white().opacity(0.16))
                     .occlude()
                     .child(segment("scope-catalog", "Apple Music", false))
-                    .child(segment("scope-library", "Deine Mediathek", true)),
+                    .child(segment("scope-library", tr("Deine Mediathek"), true)),
             )
     }
 
@@ -792,13 +793,13 @@ impl AppView {
             if it.kind != Kind::Artist {
                 return crate::pages::collection_menu(menu, &it, &ctx, window, cx);
             }
-            let station = Item { id: format!("ra.{}", it.id), kind: Kind::Station, name: format!("{} (Sender)", it.name), ..Default::default() };
+            let station = Item { id: format!("ra.{}", it.id), kind: Kind::Station, name: trf("{} (Sender)", &it.name), ..Default::default() };
             let (player, lib, id) = (ctx.player.clone(), ctx.library.clone(), it.id.clone());
             let menu = menu
-                .item(PopupMenuItem::new("Sender erstellen").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(station.clone(), cx))))
-                .item(PopupMenuItem::new("Favorit:in").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", id.clone(), cx))));
+                .item(PopupMenuItem::new(tr("Sender erstellen")).on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(station.clone(), cx))))
+                .item(PopupMenuItem::new(tr("Favorit:in")).on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", id.clone(), cx))));
             match ctx.library.read(cx).item_url(&it) {
-                Some(url) => menu.separator().item(PopupMenuItem::new("Link kopieren").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone())))),
+                Some(url) => menu.separator().item(PopupMenuItem::new(tr("Link kopieren")).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone())))),
                 None => menu,
             }
         });
@@ -833,9 +834,9 @@ impl AppView {
             .text_color(color::text())
             .child(h_flex().gap_1().child(icon("arrow.up.arrow.down", 12.)).child(icon("chevron.down", 9.)))
             .dropdown_menu(move |mut menu, _, _| {
-                let mut keys = vec![("Titel", SortKey::Title), ("Künstler:in", SortKey::Artist)];
+                let mut keys = vec![(tr("Titel"), SortKey::Title), (tr("Künstler:in"), SortKey::Artist)];
                 if songs {
-                    keys.extend([("Album", SortKey::Album), ("Länge", SortKey::Duration)]);
+                    keys.extend([(tr("Album"), SortKey::Album), (tr("Länge"), SortKey::Duration)]);
                 }
                 for (label, key) in keys {
                     let app = app.clone();
@@ -898,9 +899,9 @@ impl AppView {
             .justify_center()
             .gap_3()
             .child(crate::icons::wordmark().h(u(40.)).w(u(202.)).text_color(white()))
-            .child(div().font_family(crate::ui::DISPLAY_FONT).text_2xl().font_weight(FontWeight::SEMIBOLD).child("Bei Apple Music anmelden"))
-            .child(div().text_sm().text_color(color::text2()).child("Melde dich mit deiner Apple ID an, um deine Mediathek zu sehen."))
-            .child(crate::pages::play_pill("login", "Anmelden", None).on_click(cx.listener(|this, _, _, cx| this.player.read(cx).authorize())))
+            .child(div().font_family(crate::ui::DISPLAY_FONT).text_2xl().font_weight(FontWeight::SEMIBOLD).child(tr("Bei Apple Music anmelden")))
+            .child(div().text_sm().text_color(color::text2()).child(tr("Melde dich mit deiner Apple ID an, um deine Mediathek zu sehen.")))
+            .child(crate::pages::play_pill("login", tr("Anmelden"), None).on_click(cx.listener(|this, _, _, cx| this.player.read(cx).authorize())))
     }
 }
 

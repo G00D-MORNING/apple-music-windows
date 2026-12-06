@@ -7,6 +7,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::i18n::{tr, trs};
 use crate::{
     api::{Item, Kind, Track},
     images,
@@ -133,7 +134,7 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
             scroller(key, state, art_h / 2., cards)
         }
     };
-    v_flex().flex_none().child(section_title(&s.title)).child(body).into_any_element()
+    v_flex().flex_none().child(section_title(&trs(&s.title))).child(body).into_any_element()
 }
 
 #[derive(Clone)]
@@ -519,16 +520,17 @@ fn episode(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement
         .into_any_element()
 }
 
-/// "Künstler:in", "Titel · Drake", "Album · Drake" under top results and recent searches.
+/// tr("Künstler:in"), "Titel · Drake", "Album · Drake" under top results and recent searches.
 pub fn kind_line(item: &Item) -> String {
     let kind = match item.kind {
-        Kind::Artist => return "Künstler:in".into(),
-        Kind::Station => return "Sender".into(),
-        Kind::Album => "Album",
-        Kind::Playlist => "Playlist",
-        Kind::Song => "Titel",
+        Kind::Artist => return tr("Künstler:in").into(),
+        Kind::Station => return tr("Sender#one").into(),
+        Kind::Album => tr("Album"),
+        Kind::Playlist => tr("Playlist"),
+        Kind::Song => tr("Titel#one"),
         _ => return item.subtitle.clone(),
     };
+    let kind = tr(kind);
     if item.subtitle.is_empty() { kind.into() } else { format!("{kind} · {}", item.subtitle) }
 }
 

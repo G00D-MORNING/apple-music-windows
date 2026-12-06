@@ -10,13 +10,14 @@ use gpui_kit::component::{
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 
+use crate::i18n::{tr};
 use crate::{eq::EqView, player::Player, ui::{u, color, h_flex, v_flex}};
 
 fn buttons(ok: &'static str, danger: bool, on_ok: Rc<dyn Fn(&mut Window, &mut App)>) -> impl IntoElement {
     h_flex()
         .justify_end()
         .gap_2()
-        .child(Button::new("cancel").label("Abbrechen").on_click(|_, window, cx| window.close_dialog(cx)))
+        .child(Button::new("cancel").label(tr("Abbrechen")).on_click(|_, window, cx| window.close_dialog(cx)))
         .child(
             Button::new("ok")
                 .label(ok)
@@ -77,10 +78,10 @@ pub fn confirm(title: &'static str, message: String, ok: &'static str, window: &
 
 pub fn equalizer(player: Entity<Player>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| EqView::new(player, cx));
-    window.open_dialog(cx, move |dialog, _, _| dialog.centered().title("Equalizer").width(px(560.)).child(v_flex().child(view.clone())));
+    window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(tr("Equalizer")).width(px(560.)).child(v_flex().child(view.clone())));
 }
 
-/// Full text behind a "MEHR" link (playlist/album description).
+/// Full text behind a tr("MEHR") link (playlist/album description).
 pub fn text(title: String, subtitle: String, body: String, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, _| {
         dialog.centered().width(px(560.)).child(
@@ -118,11 +119,11 @@ pub fn artist_info(a: crate::library::ArtistPage, window: &mut Window, cx: &mut 
                                 .min_w_0()
                                 .gap(u(14.))
                                 .child(div().font_family(crate::ui::DISPLAY_FONT).text_size(u(28.)).font_weight(FontWeight::BOLD).child(a.name.clone()))
-                                .when(!a.born.is_empty(), |d| d.child(fact("Geboren", &a.born)))
-                                .when(!a.origin.is_empty(), |d| d.child(fact("Aus", &a.origin)))
+                                .when(!a.born.is_empty(), |d| d.child(fact(tr("Geboren"), &a.born)))
+                                .when(!a.origin.is_empty(), |d| d.child(fact(tr("Aus"), &a.origin)))
                                 .when(!a.genre.is_empty(), |d| {
                                     d.child(
-                                        v_flex().gap(u(6.)).child(div().text_size(u(11.)).text_color(color::text2()).child("Genre")).child(
+                                        v_flex().gap(u(6.)).child(div().text_size(u(11.)).text_color(color::text2()).child(tr("Genre"))).child(
                                             h_flex().child(div().px_2().py(u(2.)).rounded(u(5.)).bg(color::raised()).text_size(u(11.)).font_weight(FontWeight::SEMIBOLD).child(a.genre.clone())),
                                         ),
                                     )
@@ -133,7 +134,7 @@ pub fn artist_info(a: crate::library::ArtistPage, window: &mut Window, cx: &mut 
                     d.child(
                         v_flex()
                             .gap(u(8.))
-                            .child(div().text_size(u(15.)).font_weight(FontWeight::BOLD).child("Info"))
+                            .child(div().text_size(u(15.)).font_weight(FontWeight::BOLD).child(tr("Info")))
                             .child(div().id("artist-bio").max_h(u(300.)).overflow_y_scroll().text_size(u(13.)).line_height(u(19.)).child(a.bio.clone())),
                     )
                 }),
@@ -147,7 +148,7 @@ pub const LANGUAGES: &[(&str, &str)] = &[("de", "Deutsch"), ("en", "English"), (
 /// Settings: language, size, animations, audio, shortcuts.
 pub fn settings(player: Entity<Player>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| SettingsView { player, capturing: None, focus: cx.focus_handle() });
-    window.open_dialog(cx, move |dialog, _, _| dialog.centered().title("Einstellungen").width(px(560.)).child(view.clone()));
+    window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(tr("Einstellungen")).width(px(560.)).child(view.clone()));
 }
 
 pub struct SettingsView {
@@ -195,6 +196,7 @@ impl Render for SettingsView {
                 for (code, name) in LANGUAGES {
                     let this = this.clone();
                     menu = menu.item(PopupMenuItem::new(*name).checked(current == *code).on_click(move |_, _, cx| {
+                        crate::i18n::set_language(code);
                         let _ = this.update(cx, |v, cx| v.change(cx, |s| s.language = code.to_string()));
                     }));
                 }
@@ -224,10 +226,10 @@ impl Render for SettingsView {
                 let waiting = self.capturing == Some(*action);
                 let this = this.clone();
                 row(
-                    label,
+                    tr(label),
                     Button::new(*action)
                         .outline()
-                        .label(if waiting { "Taste drücken …".to_string() } else { key })
+                        .label(if waiting { tr("Taste drücken …").to_string() } else { key })
                         .on_click(move |_, window, cx| {
                             let _ = this.update(cx, |v, cx| {
                                 v.capturing = Some(*action);
@@ -268,24 +270,24 @@ impl Render for SettingsView {
             .child(
                 div().id("settings-scroll").max_h(u(560.)).overflow_y_scroll().child(
                     v_flex()
-                        .child(section("Allgemein"))
-                        .child(row("Sprache", language.into_any_element()))
-                        .child(row("Darstellungsgröße", zoom.into_any_element()))
-                        .child(row("Animationen", Switch::new("animations").checked(s.animations).on_click(set(|s, on| s.animations = on)).into_any_element()))
-                        .child(section("Wiedergabe"))
+                        .child(section(tr("Allgemein")))
+                        .child(row(tr("Sprache"), language.into_any_element()))
+                        .child(row(tr("Darstellungsgröße"), zoom.into_any_element()))
+                        .child(row(tr("Animationen"), Switch::new("animations").checked(s.animations).on_click(set(|s, on| s.animations = on)).into_any_element()))
+                        .child(section(tr("Wiedergabe")))
                         .child(row(
-                            "Hohe Audioqualität (256 kbit/s)",
+                            tr("Hohe Audioqualität (256 kbit/s)"),
                             Switch::new("quality").checked(s.high_quality).on_click(move |on, _, cx| quality_player.update(cx, |p, cx| p.set_quality(*on, cx))).into_any_element(),
                         ))
                         .child(row(
-                            "Autoplay",
+                            tr("Autoplay"),
                             Switch::new("autoplay")
                                 .checked(s.autoplay)
                                 .on_click(move |on, _, cx| autoplay_player.update(cx, |p, cx| if p.settings.autoplay != *on { p.toggle_autoplay(cx) }))
                                 .into_any_element(),
                         ))
-                        .child(row("Equalizer", Button::new("eq").outline().label("Öffnen …").on_click(move |_, window, cx| equalizer(eq_player.clone(), window, cx)).into_any_element()))
-                        .child(section("Tastenkürzel"))
+                        .child(row(tr("Equalizer"), Button::new("eq").outline().label(tr("Öffnen …")).on_click(move |_, window, cx| equalizer(eq_player.clone(), window, cx)).into_any_element()))
+                        .child(section(tr("Tastenkürzel")))
                         .children(shortcuts),
                 ),
             )

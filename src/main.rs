@@ -5,6 +5,7 @@ mod api;
 mod app;
 mod engine;
 mod icons;
+mod i18n;
 mod images;
 mod library;
 mod pages;
@@ -104,7 +105,9 @@ fn main() {
         if let Err(err) = cx.text_system().add_fonts(icons::fonts()) {
             eprintln!("fonts: {err:#}");
         }
-        app::bind_keys(cx, &settings::Settings::load().keys);
+        let settings = settings::Settings::load();
+        i18n::set_language(&settings.language);
+        app::bind_keys(cx, &settings.keys);
         let http = reqwest_client::ReqwestClient::user_agent(
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36",
         )

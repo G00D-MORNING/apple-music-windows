@@ -3,6 +3,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::i18n::{tr, trf};
 use crate::{
     app::AppView,
     images,
@@ -162,12 +163,12 @@ impl AppView {
             .overflow_y_scroll()
             .px_3()
             .pb(u(140.))
-            .child(section("Als Nächstes"))
-            .when_some(station, |d, s| d.child(div().px_2().pb_2().text_size(u(12.)).text_color(color::text2()).child(format!("Sender: {}", s.name))))
-            .when(rows.is_empty(), |d| d.child(div().px_2().text_size(u(13.)).text_color(color::text3()).child("Keine weiteren Titel")))
+            .child(section(tr("Als Nächstes")))
+            .when_some(station, |d, s| d.child(div().px_2().pb_2().text_size(u(12.)).text_color(color::text2()).child(trf("Sender: {}", &s.name))))
+            .when(rows.is_empty(), |d| d.child(div().px_2().text_size(u(13.)).text_color(color::text3()).child(tr("Keine weiteren Titel"))))
             .children(rows)
             .when(!history.is_empty(), |d| {
-                d.child(section("Verlauf")).children(history.into_iter().map(|t| {
+                d.child(section(tr("Verlauf"))).children(history.into_iter().map(|t| {
                     v_flex()
                         .px_2()
                         .py_1()
@@ -192,8 +193,8 @@ fn no_lyrics() -> AnyElement {
         .gap_2()
         .px_6()
         .pb(u(120.))
-        .child(div().text_size(u(13.)).font_weight(FontWeight::BOLD).child("Kein Liedtext verfügbar"))
-        .child(div().text_center().text_size(u(12.)).text_color(color::text2()).child("Für diesen Titel ist kein Liedtext verfügbar."))
+        .child(div().text_size(u(13.)).font_weight(FontWeight::BOLD).child(tr("Kein Liedtext verfügbar")))
+        .child(div().text_center().text_size(u(12.)).text_color(color::text2()).child(tr("Für diesen Titel ist kein Liedtext verfügbar.")))
         .into_any_element()
 }
 

@@ -7,6 +7,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMen
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::i18n::{tr, trf};
 use crate::{
     api::{Item, Kind, Track},
     app::{AppView, Route, SIDEBAR_W},
@@ -18,13 +19,13 @@ use crate::{
 };
 
 const ROW_H: f32 = 54.;
-/// Compact rows of the library's "Titel" list.
+/// Compact rows of the library's tr("Titel") list.
 const SONG_ROW_H: f32 = 44.;
 /// Space kept free under lists for the floating player pill.
 pub const BOTTOM: f32 = 120.;
 /// The toolbar strip (back button, window buttons) over the top of every page.
 pub const TOP: f32 = 46.;
-/// Width of the artist list on the library's "Künstler" page.
+/// Width of the artist list on the library's tr("Künstler") page.
 const ARTIST_LIST_W: f32 = 240.;
 
 /// Handles rows and cards need for clicks and context menus.
@@ -87,7 +88,7 @@ pub enum RowMode {
     Playlist,
     /// Track number, title, time.
     Album,
-    /// Small cover, name, artist, album, time (library "Titel").
+    /// Small cover, name, artist, album, time (library tr("Titel")).
     Library,
 }
 
@@ -155,10 +156,10 @@ impl AppView {
             },
             r => {
                 let (title, key) = match r {
-                    Route::Home => ("Startseite", "home"),
-                    Route::New => ("Neu", "new"),
-                    Route::Radio => ("Radio", "radio"),
-                    _ => ("Für dich zusammengestellt", "foryou"),
+                    Route::Home => (tr("Startseite"), "home"),
+                    Route::New => (tr("Neu"), "new"),
+                    Route::Radio => (tr("Radio"), "radio"),
+                    _ => (tr("Für dich zusammengestellt"), "foryou"),
                 };
                 match page(key).as_deref() {
                     Some(Page::Shelves(s)) => self.shelves_page(Some(title.into()), s.clone(), window, cx),
@@ -320,22 +321,22 @@ impl AppView {
                     .text_size(u(22.))
                     .line_height(u(26.))
                     .font_weight(FontWeight::BOLD)
-                    .child("Musikvideos zu deiner")
-                    .child("Mediathek hinzufügen"),
+                    .child(tr("Musikvideos zu deiner"))
+                    .child(tr("Mediathek hinzufügen")),
             )
-            .child(div().max_w(u(300.)).text_center().text_size(u(13.)).text_color(color::text2()).child("Entdecke Playlists mit neuen und beliebten Musikvideos und sammle deine Favoriten hier."))
+            .child(div().max_w(u(300.)).text_center().text_size(u(13.)).text_color(color::text2()).child(tr("Entdecke Playlists mit neuen und beliebten Musikvideos und sammle deine Favoriten hier.")))
             .child(
-                play_pill("discover-videos", "Musikvideos entdecken", None).mt_2().h(u(28.)).px_4().text_size(u(12.)).on_click(move |_, _, cx| {
+                play_pill("discover-videos", tr("Musikvideos entdecken"), None).mt_2().h(u(28.)).px_4().text_size(u(12.)).on_click(move |_, _, cx| {
                     let _ = app.update(cx, |app, cx| app.navigate(Route::New, cx));
                 }),
             )
             .into_any_element()
     }
 
-    /// Library "Künstler": artist list on the left, the selected artist's albums on the right.
+    /// Library tr("Künstler"): artist list on the left, the selected artist's albums on the right.
     fn artists_page(&mut self, artists: Vec<Item>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(sel) = self.artist_sel.clone().filter(|id| artists.iter().any(|a| &a.id == id)).or_else(|| artists.first().map(|a| a.id.clone())) else {
-            return v_flex().pt(u(TOP + 24.)).child(hint("Noch keine Künstler:innen in deiner Mediathek.")).into_any_element();
+            return v_flex().pt(u(TOP + 24.)).child(hint(tr("Noch keine Künstler:innen in deiner Mediathek."))).into_any_element();
         };
         let key = format!("libartist:{sel}");
         self.library.update(cx, |l, cx| l.load(&key, cx));
@@ -459,13 +460,13 @@ impl AppView {
                 let s = s.clone();
                 self.shelves_page(None, s, window, cx)
             }
-            Some(Page::Shelves(_)) => v_flex().pt(u(TOP + 24.)).child(hint(&format!("Keine Ergebnisse für „{term}“"))).into_any_element(),
+            Some(Page::Shelves(_)) => v_flex().pt(u(TOP + 24.)).child(hint(&trf("Keine Ergebnisse für „{}“", &term))).into_any_element(),
             _ if self.library.read(cx).failed(&key) => v_flex().pt(u(TOP)).child(retry_box(&cx.entity().downgrade(), &key)).into_any_element(),
             _ => crate::ui::loading(),
         }
     }
 
-    /// Empty search: "Zuletzt gesucht" and "Kategorien durchsuchen", like the web player.
+    /// Empty search: tr("Zuletzt gesucht") and tr("Kategorien durchsuchen"), like the web player.
     fn search_landing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ctx = self.ctx(window, cx);
         let history = self.library.read(cx).history.clone();
@@ -498,7 +499,7 @@ impl AppView {
                         .child(
                             h_flex()
                                 .pr(u(GUTTER))
-                                .child(section_title("Zuletzt gesucht").flex_1())
+                                .child(section_title(tr("Zuletzt gesucht")).flex_1())
                                 .child(
                                     div()
                                         .id("clear-history")
@@ -507,7 +508,7 @@ impl AppView {
                                         .text_color(rgb(0xff453a))
                                         .cursor_pointer()
                                         .hover(|s| s.opacity(0.8))
-                                        .child("Löschen")
+                                        .child(tr("Löschen"))
                                         .on_click(move |_, _, cx| library.update(cx, |l, cx| l.clear_history(cx))),
                                 ),
                         )
@@ -536,7 +537,7 @@ impl AppView {
             .child(
                 v_flex()
                     .flex_none()
-                    .child(section_title("Kategorien durchsuchen"))
+                    .child(section_title(tr("Kategorien durchsuchen")))
                     .child(div().px(u(GUTTER)).flex().flex_wrap().gap(u(GAP)).children(tile_els)),
             )
             .into_any_element()
@@ -638,7 +639,7 @@ impl AppView {
                     .gap(u(GAP))
                     .children(latest)
                     .when(!top_slice.is_empty(), |d| {
-                        d.child(v_flex().min_w_0().child(section_title("Top-Titel").px_0()).child(h_flex().items_start().gap(u(GAP)).children(top_cols)))
+                        d.child(v_flex().min_w_0().child(section_title(tr("Top-Titel")).px_0()).child(h_flex().items_start().gap(u(GAP)).children(top_cols)))
                     }),
             )
             .child(v_flex().pt(u(40.)).gap(u(40.)).children(shelves))
@@ -646,7 +647,7 @@ impl AppView {
     }
 }
 
-/// "Neuerscheinung" block of an artist page: cover, date, title, track count, "+".
+/// tr("Neuerscheinung") block of an artist page: cover, date, title, track count, "+".
 fn latest_release(item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
     let size = (w * 0.42).clamp(100., 160.);
     let src = item.artwork.as_deref().and_then(|u| images::image(u, fetch_px(size), cx));
@@ -656,7 +657,7 @@ fn latest_release(item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
     v_flex()
         .w(u(w))
         .flex_none()
-        .child(section_title("Neuerscheinung").px_0())
+        .child(section_title(tr("Neuerscheinung")).px_0())
         .child(
             h_flex()
                 .id("latest")
@@ -674,7 +675,7 @@ fn latest_release(item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
                                 .child(div().min_w_0().line_clamp(2).text_size(u(14.)).text_color(color::text()).child(item.name.clone()))
                                 .when(item.explicit, |d| d.child(explicit())),
                         )
-                        .when(item.count > 0, |d| d.child(div().text_size(u(13.)).text_color(color::text2()).child(format!("{} Titel", item.count))))
+                        .when(item.count > 0, |d| d.child(div().text_size(u(13.)).text_color(color::text2()).child(trf("{} Titel", &item.count.to_string()))))
                         .child(
                             rim_button("latest-add", if added { "checkmark" } else { "plus" }, 28., 12.).mt_2().on_click(move |_, _, cx| {
                                 cx.stop_propagation();
@@ -725,7 +726,7 @@ fn page_title(text: String) -> Div {
     div().font_family(DISPLAY_FONT).text_size(u(34.)).line_height(u(41.)).font_weight(FontWeight::BOLD).text_color(color::text()).child(text)
 }
 
-/// White pill with black label ("Wiedergabe").
+/// White pill with black label (tr("Wiedergabe")).
 pub fn play_pill(id: &'static str, label: &'static str, symbol: Option<&'static str>) -> Stateful<Div> {
     h_flex()
         .id(id)
@@ -786,7 +787,7 @@ fn retry_box(app: &WeakEntity<AppView>, key: &str) -> impl IntoElement {
         .py_6()
         .gap_3()
         .items_start()
-        .child(div().text_size(u(14.)).text_color(color::text2()).child("Konnte nicht geladen werden."))
+        .child(div().text_size(u(14.)).text_color(color::text2()).child(tr("Konnte nicht geladen werden.")))
         .child(
             div()
                 .id("retry")
@@ -797,7 +798,7 @@ fn retry_box(app: &WeakEntity<AppView>, key: &str) -> impl IntoElement {
                 .hover(|s| s.bg(white().opacity(0.18)))
                 .cursor_pointer()
                 .text_size(u(13.))
-                .child("Erneut versuchen")
+                .child(tr("Erneut versuchen"))
                 .on_click(move |_, _, cx| {
                     let _ = app.update(cx, |app, cx| app.retry(&key, cx));
                 }),
@@ -819,7 +820,7 @@ impl Header {
         } else {
             updated(&item.date, today()).unwrap_or_default()
         };
-        let subtitle = if item.subtitle.is_empty() { if item.kind == Kind::Album { "Album" } else { "Playlist" }.to_string() } else { item.subtitle.clone() };
+        let subtitle = if item.subtitle.is_empty() { if item.kind == Kind::Album { tr("Album") } else { tr("Playlist") }.to_string() } else { item.subtitle.clone() };
         let go = |how: How| {
             let (ctx, tracks, item) = (ctx.clone(), self.tracks.clone().filter(|t| !t.is_empty()), item.clone());
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| match &tracks {
@@ -865,7 +866,7 @@ impl Header {
                                                     .text_color(color::text())
                                                     .cursor_pointer()
                                                     .hover(|s| s.opacity(0.75))
-                                                    .child("MEHR")
+                                                    .child(tr("MEHR"))
                                                     .on_click(move |_, window, cx| crate::dialogs::text(desc.0.clone(), desc.1.clone(), desc.2.clone(), window, cx)),
                                             )
                                         }),
@@ -876,7 +877,7 @@ impl Header {
                                     .pt(u(18.))
                                     .gap(u(12.))
                                     .child(rim_button("hdr-shuffle", "shuffle", 36., 14.).on_click(go(How::Shuffle)))
-                                    .child(play_pill("play-all", "Wiedergabe", Some("play.fill")).on_click(go(How::Play)))
+                                    .child(play_pill("play-all", tr("Wiedergabe"), Some("play.fill")).on_click(go(How::Play)))
                                     .child(
                                         rim_button("hdr-add", if self.in_library { "checkmark" } else { "plus" }, 36., 14.)
                                             .when(!self.in_library, |b| {
@@ -939,10 +940,10 @@ fn column_header(mode: RowMode, ctx: &Ctx) -> impl IntoElement {
     let lib = mode == RowMode::Library;
     let cols = columns(
         mode,
-        label(if lib { "Name" } else { "Titel" }, SortKey::Title),
-        label(if lib { "Künstler" } else { "Künstler:in" }, SortKey::Artist),
-        label("Album", SortKey::Album),
-        label("Länge", SortKey::Duration),
+        label(if lib { tr("Name") } else { tr("Titel#col") }, SortKey::Title),
+        label(if lib { tr("Künstler#col") } else { tr("Künstler:in") }, SortKey::Artist),
+        label(tr("Album"), SortKey::Album),
+        label(tr("Länge"), SortKey::Duration),
         div(),
     );
     div().w_full().px(u(GUTTER)).child(
@@ -1025,12 +1026,12 @@ use std::rc::Rc;
 fn add_to_playlist_submenu(menu: PopupMenu, ctx: &Ctx, songs: Songs, window: &mut Window, cx: &mut Context<PopupMenu>) -> PopupMenu {
     let playlists = ctx.library.read(cx).editable_playlists();
     let ctx = ctx.clone();
-    menu.submenu("Zur Playlist hinzufügen", window, cx, move |mut m, _, _| {
+    menu.submenu(tr("Zur Playlist hinzufügen"), window, cx, move |mut m, _, _| {
         let (c, get) = (ctx.clone(), songs.clone());
         m = m
-            .item(PopupMenuItem::new("Neue Playlist …").on_click(move |_, window, cx| {
+            .item(PopupMenuItem::new(tr("Neue Playlist …")).on_click(move |_, window, cx| {
                 let (c, get) = (c.clone(), get.clone());
-                crate::dialogs::prompt("Neue Playlist", "Erstellen", "", window, cx, move |name, cx| {
+                crate::dialogs::prompt(tr("Neue Playlist"), tr("Erstellen"), "", window, cx, move |name, cx| {
                     let lib = c.library.clone();
                     get(&c, cx, Box::new(move |songs, cx| lib.update(cx, |l, cx| l.create_playlist(name, songs, cx))));
                 });
@@ -1047,14 +1048,14 @@ fn add_to_playlist_submenu(menu: PopupMenu, ctx: &Ctx, songs: Songs, window: &mu
     })
 }
 
-/// "Teilen" (Windows share sheet) and "Link kopieren" for anything with a music.apple.com link.
+/// tr("Teilen") (Windows share sheet) and tr("Link kopieren") for anything with a music.apple.com link.
 fn copy_link(menu: PopupMenu, link: Option<String>, title: &str) -> PopupMenu {
     match link {
         Some(url) => {
             let (shared, title) = (url.clone(), title.to_string());
             menu.separator()
-                .item(menu_item("Teilen", "square.and.arrow.up").on_click(move |_, window, _| crate::share::share(window, &title, &shared)))
-                .item(menu_item("Link kopieren", "link").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))))
+                .item(menu_item(tr("Teilen"), "square.and.arrow.up").on_click(move |_, window, _| crate::share::share(window, &title, &shared)))
+                .item(menu_item(tr("Link kopieren"), "link").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))))
         }
         None => menu,
     }
@@ -1069,46 +1070,46 @@ pub fn track_menu(menu: PopupMenu, track: &Track, ctx: &Ctx, window: &mut Window
     let t = track.clone();
     let (p1, p2, t1, t2) = (ctx.player.clone(), ctx.player.clone(), t.clone(), t.clone());
     let menu = menu
-        .item(menu_item("Nächster Titel", "list.bullet").on_click(move |_, _, cx| p1.update(cx, |p, cx| p.play_next(vec![t1.clone()], cx))))
-        .item(menu_item("Zuletzt wiedergeben", "list.bullet").on_click(move |_, _, cx| p2.update(cx, |p, cx| p.play_later(vec![t2.clone()], cx))))
+        .item(menu_item(tr("Nächster Titel"), "list.bullet").on_click(move |_, _, cx| p1.update(cx, |p, cx| p.play_next(vec![t1.clone()], cx))))
+        .item(menu_item(tr("Zuletzt wiedergeben"), "list.bullet").on_click(move |_, _, cx| p2.update(cx, |p, cx| p.play_later(vec![t2.clone()], cx))))
         .separator()
         .when(!in_library && t.catalog_id.is_some(), |m| {
             let (lib, id) = (ctx.library.clone(), t.catalog_id.clone().unwrap_or_default());
-            m.item(menu_item("Zur Mediathek hinzufügen", "plus").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.add_to_library("songs", id.clone(), cx))))
+            m.item(menu_item(tr("Zur Mediathek hinzufügen"), "plus").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.add_to_library("songs", id.clone(), cx))))
         })
         .when(in_library, |m| {
             let (lib, song) = (ctx.library.clone(), t.clone());
-            m.item(menu_item("Aus Mediathek löschen", "trash").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.delete_song(&song, cx))))
+            m.item(menu_item(tr("Aus Mediathek löschen"), "trash").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.delete_song(&song, cx))))
         });
     let song = t.clone();
     let menu = add_to_playlist_submenu(menu, ctx, Rc::new(move |_, cx, f| f(vec![song.clone()], cx)), window, cx);
     let menu = menu
         .when_some(t.catalog_id.clone(), |m, id| {
-            let station = Item { id: format!("ra.{id}"), kind: Kind::Station, name: format!("{} (Sender)", t.title), artwork: t.artwork.clone(), ..Default::default() };
+            let station = Item { id: format!("ra.{id}"), kind: Kind::Station, name: trf("{} (Sender)", &t.title), artwork: t.artwork.clone(), ..Default::default() };
             let player = ctx.player.clone();
-            m.item(menu_item("Sender erstellen", "dot.radiowaves.left.and.right").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(station.clone(), cx))))
+            m.item(menu_item(tr("Sender erstellen"), "dot.radiowaves.left.and.right").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(station.clone(), cx))))
         })
         .item({
             let (lib, song) = (ctx.library.clone(), t.clone());
-            menu_item(if fav { "Favoriten widerrufen" } else { "Favorit:in" }, if fav { "star.slash" } else { "star" }).on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&song, !fav, cx)))
+            menu_item(if fav { tr("Favoriten widerrufen") } else { tr("Favorit:in") }, if fav { "star.slash" } else { "star" }).on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&song, !fav, cx)))
         })
         .when_some(t.catalog_id.clone(), |m, id| {
             let lib = ctx.library.clone();
-            m.item(menu_item("Weniger vorschlagen", "hand.thumbsdown").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.dislike("songs", id.clone(), cx))))
+            m.item(menu_item(tr("Weniger vorschlagen"), "hand.thumbsdown").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.dislike("songs", id.clone(), cx))))
         })
         .when_some(ctx.playlist.clone(), |m, pl| {
             let (lib, song) = (ctx.library.clone(), t.clone());
-            m.item(menu_item("Aus Playlist entfernen", "minus.circle").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.remove_from_playlist(pl.clone(), &song, cx))))
+            m.item(menu_item(tr("Aus Playlist entfernen"), "minus.circle").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.remove_from_playlist(pl.clone(), &song, cx))))
         });
     copy_link(menu, link, &t.title)
         .separator()
         .item({
             let (lib, app, song) = (ctx.library.clone(), ctx.app.clone(), t.clone());
-            menu_item("Zum/zur Künstler:in", "music.mic").on_click(move |_, _, cx| go_to(&lib, &app, &song, true, cx))
+            menu_item(tr("Zum/zur Künstler:in"), "music.mic").on_click(move |_, _, cx| go_to(&lib, &app, &song, true, cx))
         })
         .item({
             let (lib, app, song) = (ctx.library.clone(), ctx.app.clone(), t.clone());
-            menu_item("Zum Album", "square.stack").on_click(move |_, _, cx| go_to(&lib, &app, &song, false, cx))
+            menu_item(tr("Zum Album"), "square.stack").on_click(move |_, _, cx| go_to(&lib, &app, &song, false, cx))
         })
 }
 
@@ -1130,15 +1131,15 @@ pub fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, c
     match item.kind {
         Kind::Station => {
             let (player, item, name) = (ctx.player.clone(), item.clone(), item.name.clone());
-            copy_link(menu.item(menu_item("Sender starten", "dot.radiowaves.left.and.right").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(item.clone(), cx)))), link, &name)
+            copy_link(menu.item(menu_item(tr("Sender starten"), "dot.radiowaves.left.and.right").on_click(move |_, _, cx| player.update(cx, |p, cx| p.play_station(item.clone(), cx)))), link, &name)
         }
         Kind::Artist => {
             let (lib, id) = (ctx.library.clone(), item.catalog_id.clone().unwrap_or_else(|| item.id.clone()));
-            copy_link(menu.item(menu_item("Favorit:in", "star").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", id.clone(), cx)))), link, &item.name)
+            copy_link(menu.item(menu_item(tr("Favorit:in"), "star").on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite_item("artists", id.clone(), cx)))), link, &item.name)
         }
         Kind::Song => {
             let (player, it) = (ctx.player.clone(), item.clone());
-            menu.item(menu_item("Wiedergabe", "play").on_click(move |_, _, cx| {
+            menu.item(menu_item(tr("Wiedergabe"), "play").on_click(move |_, _, cx| {
                 let t = Track { id: it.id.clone(), catalog_id: it.catalog_id.clone(), title: it.name.clone(), artist: it.subtitle.clone(), artwork: it.artwork.clone(), ..Default::default() };
                 player.update(cx, |p, cx| p.play(Arc::new(vec![t]), 0, cx));
             }))
@@ -1149,11 +1150,11 @@ pub fn card_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window, c
                 move |_: &ClickEvent, _: &mut Window, cx: &mut App| play_item(&ctx, &item, how, cx)
             };
             let menu = menu
-                .item(menu_item("Wiedergabe", "play").on_click(play(How::Play)))
-                .item(menu_item("Zufällige Wiedergabe", "shuffle").on_click(play(How::Shuffle)))
+                .item(menu_item(tr("Wiedergabe"), "play").on_click(play(How::Play)))
+                .item(menu_item(tr("Zufällige Wiedergabe"), "shuffle").on_click(play(How::Shuffle)))
                 .separator()
-                .item(menu_item("Nächster Titel", "list.bullet").on_click(play(How::Next)))
-                .item(menu_item("Zuletzt wiedergeben", "list.bullet").on_click(play(How::Later)))
+                .item(menu_item(tr("Nächster Titel"), "list.bullet").on_click(play(How::Next)))
+                .item(menu_item(tr("Zuletzt wiedergeben"), "list.bullet").on_click(play(How::Later)))
                 .separator();
             copy_link(collection_items(menu, item, ctx, window, cx), link, &item.name)
         }
@@ -1167,7 +1168,7 @@ fn collection_items(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window
         menu
     } else {
         let (lib, it) = (ctx.library.clone(), item.clone());
-        menu.item(menu_item("Zur Mediathek hinzufügen", "plus").on_click(move |_, _, cx| {
+        menu.item(menu_item(tr("Zur Mediathek hinzufügen"), "plus").on_click(move |_, _, cx| {
             let ty = if it.kind == Kind::Album { "albums" } else { "playlists" };
             lib.update(cx, |l, cx| l.add_to_library(ty, it.id.clone(), cx));
         }))
@@ -1182,8 +1183,8 @@ fn collection_items(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Window
     let menu = match catalog {
         Some(id) => {
             let (lib1, lib2, id2) = (ctx.library.clone(), ctx.library.clone(), id.clone());
-            menu.item(menu_item("Favorit:in", "star").on_click(move |_, _, cx| lib1.update(cx, |l, cx| l.favourite_item(ty, id.clone(), cx))))
-                .item(menu_item("Weniger vorschlagen", "hand.thumbsdown").on_click(move |_, _, cx| lib2.update(cx, |l, cx| l.dislike(ty, id2.clone(), cx))))
+            menu.item(menu_item(tr("Favorit:in"), "star").on_click(move |_, _, cx| lib1.update(cx, |l, cx| l.favourite_item(ty, id.clone(), cx))))
+                .item(menu_item(tr("Weniger vorschlagen"), "hand.thumbsdown").on_click(move |_, _, cx| lib2.update(cx, |l, cx| l.dislike(ty, id2.clone(), cx))))
         }
         None => menu,
     };
@@ -1203,13 +1204,13 @@ pub fn collection_menu(menu: PopupMenu, item: &Item, ctx: &Ctx, window: &mut Win
 /// "Rename …" / "Delete …" for an editable library playlist (header menu and sidebar).
 pub fn playlist_edit_items(menu: PopupMenu, item: &Item, library: &Entity<Library>) -> PopupMenu {
     let (lib1, lib2, id1, id2, name1, name2) = (library.clone(), library.clone(), item.id.clone(), item.id.clone(), item.name.clone(), item.name.clone());
-    menu.item(PopupMenuItem::new("Umbenennen …").on_click(move |_, window, cx| {
+    menu.item(PopupMenuItem::new(tr("Umbenennen …")).on_click(move |_, window, cx| {
         let (lib, id) = (lib1.clone(), id1.clone());
-        crate::dialogs::prompt("Playlist umbenennen", "Umbenennen", &name1, window, cx, move |name, cx| lib.update(cx, |l, cx| l.rename_playlist(id.clone(), name, cx)));
+        crate::dialogs::prompt(tr("Playlist umbenennen"), tr("Umbenennen"), &name1, window, cx, move |name, cx| lib.update(cx, |l, cx| l.rename_playlist(id.clone(), name, cx)));
     }))
-    .item(PopupMenuItem::new("Löschen …").on_click(move |_, window, cx| {
+    .item(PopupMenuItem::new(tr("Löschen …")).on_click(move |_, window, cx| {
         let (lib, id) = (lib2.clone(), id2.clone());
-        crate::dialogs::confirm("Playlist löschen?", format!("„{name2}“ wird aus deiner Mediathek gelöscht."), "Löschen", window, cx, move |cx| {
+        crate::dialogs::confirm(tr("Playlist löschen?"), trf("„{}“ wird aus deiner Mediathek gelöscht.", &name2), "Löschen", window, cx, move |cx| {
             lib.update(cx, |l, cx| l.delete_playlist(id.clone(), cx))
         });
     }))
@@ -1245,8 +1246,6 @@ fn category_tile(i: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> impl
 
 // ── Dates ──────────────────────────────────────────────────────────────────────────────────
 
-const MONTHS: [&str; 12] = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
-const MONTHS_SHORT: [&str; 12] = ["Jan.", "Feb.", "März", "Apr.", "Mai", "Juni", "Juli", "Aug.", "Sept.", "Okt.", "Nov.", "Dez."];
 const WEEKDAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
 
 /// Days since 1970-01-01 of a calendar date (Howard Hinnant's days_from_civil).
@@ -1273,33 +1272,33 @@ fn today() -> i64 {
 /// "21. Februar 2025"
 fn long_date(s: &str) -> Option<String> {
     let (y, m, d) = ymd(s)?;
-    Some(format!("{d}. {} {y}", MONTHS[m as usize - 1]))
+    Some(crate::i18n::date(y, m, d, false))
 }
 
 /// "2. Okt. 2026"
 fn short_date(s: &str) -> Option<String> {
     let (y, m, d) = ymd(s)?;
-    Some(format!("{d}. {} {y}", MONTHS_SHORT[m as usize - 1]))
+    Some(crate::i18n::date(y, m, d, true))
 }
 
-/// "Heute aktualisiert", "Freitag aktualisiert", "Aktualisiert: 3. März 2025".
+/// tr("Heute aktualisiert"), "Freitag aktualisiert", "Aktualisiert: 3. März 2025".
 fn updated(s: &str, today: i64) -> Option<String> {
     let (y, m, d) = ymd(s)?;
     let day = days(y, m, d);
     Some(match today - day {
-        0 => "Heute aktualisiert".into(),
-        1 => "Gestern aktualisiert".into(),
-        2..=6 => format!("{} aktualisiert", WEEKDAYS[(day + 3).rem_euclid(7) as usize]),
-        _ => format!("Aktualisiert: {}", long_date(s)?),
+        0 => tr("Heute aktualisiert").into(),
+        1 => tr("Gestern aktualisiert").into(),
+        2..=6 => trf("{} aktualisiert", tr(WEEKDAYS[(day + 3).rem_euclid(7) as usize])),
+        _ => trf("Aktualisiert: {}", &long_date(s)?),
     })
 }
 
 /// "10 Titel, 39 Minuten", "400 Titel, 20 Stunden, 49 Minuten".
 fn count_line(n: usize, ms: u64) -> String {
     let min = ms / 60_000;
-    let unit = |v: u64, one: &str, many: &str| format!("{v} {}", if v == 1 { one } else { many });
-    let time = if min >= 60 { format!("{}, {}", unit(min / 60, "Stunde", "Stunden"), unit(min % 60, "Minute", "Minuten")) } else { unit(min, "Minute", "Minuten") };
-    format!("{n} Titel, {time}")
+    let unit = |v: u64, one: &'static str, many: &'static str| format!("{v} {}", tr(if v == 1 { one } else { many }));
+    let time = if min >= 60 { format!("{}, {}", unit(min / 60, tr("Stunde"), tr("Stunden")), unit(min % 60, tr("Minute"), tr("Minuten"))) } else { unit(min, tr("Minute"), tr("Minuten")) };
+    format!("{}, {time}", trf("{} Titel", &n.to_string()))
 }
 
 #[cfg(test)]
