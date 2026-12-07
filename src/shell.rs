@@ -164,6 +164,12 @@ pub fn on_close() -> bool {
     false
 }
 
+/// Minimized or in the notification area: nothing of the window shows.
+pub fn window_hidden() -> bool {
+    let h = WINDOW.load(Ordering::Relaxed);
+    h != 0 && unsafe { IsIconic(HWND(h as _)).as_bool() || !IsWindowVisible(HWND(h as _)).as_bool() }
+}
+
 /// Back from the notification area (or just to the front).
 pub fn show() {
     let hwnd = hwnd();

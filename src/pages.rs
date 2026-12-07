@@ -688,7 +688,7 @@ fn latest_release(item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
                 .id("latest")
                 .gap(u(16.))
                 .cursor_pointer()
-                .child(artwork_box(size, size, 6., src).hover(|s| s.opacity(0.85)))
+                .child(artwork_box(size, size, 6., src))
                 .child(
                     v_flex()
                         .min_w_0()
@@ -1316,7 +1316,6 @@ fn category_tile(i: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> impl
         .rounded(u(10.))
         .bg(bg)
         .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
         .when_some(src, |d, a| d.child(img(a).size_full().rounded(u(10.)).object_fit(ObjectFit::Cover)))
         .child(div().absolute().inset_0().rounded(u(10.)).border_1().border_color(white().opacity(0.12)))
         .child(div().absolute().left(u(13.)).bottom(u(11.)).right(u(13.)).truncate().text_size(u(15.)).font_weight(FontWeight::BOLD).text_color(white()).child(name))

@@ -958,7 +958,7 @@ async fn search(api: &Api, term: &str, library: bool) -> Result<Page> {
 }
 
 async fn recommendations(api: &Api) -> Result<Vec<Shelf>> {
-    let v = api.get("/v1/me/recommendations?limit=20&extend=editorialArtwork,plainEditorialNotes").await?;
+    let v = api.get("/v1/me/recommendations?limit=20&extend=editorialArtwork,editorialVideo,plainEditorialNotes").await?;
     Ok(non_empty(
         data(&v)
             .iter()

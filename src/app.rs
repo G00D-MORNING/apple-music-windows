@@ -1185,6 +1185,7 @@ impl Render for AppView {
         window.set_rem_size(px(16. * zoom));
         images::set_scale(window.scale_factor() * zoom, cx);
         self.images.update(cx, |i, _| i.next_frame());
+        crate::motion::next_frame(cx);
         // Signed out: only the sign-in page, no sidebar or player.
         if self.player.read(cx).authorized == Some(false) {
             return image_cache(self.images.clone()).size_full().font_family(crate::ui::FONT).text_color(color::text()).child(self.login(window, cx));

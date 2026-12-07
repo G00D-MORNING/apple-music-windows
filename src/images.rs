@@ -36,6 +36,11 @@ pub fn set_scale(scale: f32, cx: &mut App) {
     cx.default_global::<Artwork>().scale = scale;
 }
 
+/// Device pixels per design unit now (display scale × UI zoom).
+pub fn scale(cx: &mut App) -> f32 {
+    cx.default_global::<Artwork>().scale
+}
+
 /// Fills an mzstatic template (`…/{w}x{h}bb.jpg`, sometimes `{c}`/`{f}`).
 pub fn sized_wh(template: &str, w: u32, h: u32) -> String {
     template

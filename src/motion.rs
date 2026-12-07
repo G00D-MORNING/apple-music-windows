@@ -55,6 +55,8 @@ impl Drop for Decoder {
 pub struct MotionView {
     pub url: String,
     decoder: Option<Decoder>,
+    /// The downloaded video, to start decoding again after a pause.
+    path: Option<PathBuf>,
     image: Option<Arc<RenderImage>>,
     /// Fill a wide box, cropping (artist heroes); else fit exactly (square covers).
     cover: bool,
@@ -71,35 +73,100 @@ impl MotionView {
         })
         .detach();
         let (http, master) = (cx.http_client(), url.clone());
-        cx.spawn(async move |this, cx| {
-            let path = match file(&http, &master, px.min(1280)).await {
-                Ok(path) => path,
-                Err(err) => return eprintln!("motion {master}: {err:#}"),
-            };
-            if this.update(cx, |this, _| this.decoder = Some(Decoder::start(path))).is_err() {
-                return;
-            }
-            // Pick up new frames ~30 times a second until the view is gone.
-            loop {
-                cx.background_executor().timer(Duration::from_millis(33)).await;
-                let alive = this.update(cx, |this, cx| {
-                    let Some(f) = this.decoder.as_ref().and_then(|d| d.latest.lock().unwrap().take()) else { return };
-                    let Some(buffer) = image::RgbaImage::from_raw(f.width, f.height, f.bgra) else { return };
-                    // GPUI's RenderImage holds BGRA, which is what Media Foundation gave us.
-                    let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]));
-                    if let Some(old) = this.image.replace(image) {
-                        cx.drop_image(old, None);
-                    }
-                    cx.notify();
-                });
-                if alive.is_err() {
-                    break;
-                }
-            }
+        cx.spawn(async move |this, cx| match file(&http, &master, px.min(1280)).await {
+            Ok(path) => _ = this.update(cx, |this, _| this.path = Some(path)),
+            Err(err) => eprintln!("motion {master}: {err:#}"),
         })
         .detach();
-        Self { url, decoder: None, image: None, cover, radius }
+        // All animated covers are ticked from one loop, so several on screen redraw in the same
+        // frames instead of each forcing its own.
+        let me = cx.entity().downgrade();
+        let ticker = cx.default_global::<Ticker>();
+        ticker.views.push(me);
+        if !ticker.running {
+            ticker.running = true;
+            cx.spawn(async move |_, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_millis(33)).await;
+                    let more = cx.update(|cx| {
+                        let views = std::mem::take(&mut cx.default_global::<Ticker>().views);
+                        let alive: Vec<_> = views.into_iter().filter(|v| v.update(cx, |this, cx| this.tick(cx)).is_ok()).collect();
+                        let ticker = cx.default_global::<Ticker>();
+                        ticker.views.extend(alive);
+                        ticker.running = !ticker.views.is_empty();
+                        ticker.running
+                    });
+                    if !more {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
+        Self { url, decoder: None, path: None, image: None, cover, radius }
     }
+
+    /// Takes the newest decoded frame (about 30 times a second). While the window is minimized
+    /// or in the notification area nothing shows, so the decoder stops until it's back.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if crate::shell::window_hidden() {
+            self.decoder = None;
+            return;
+        }
+        if self.decoder.is_none()
+            && let Some(path) = &self.path
+        {
+            self.decoder = Some(Decoder::start(path.clone()));
+        }
+        let Some(f) = self.decoder.as_ref().and_then(|d| d.latest.lock().unwrap().take()) else { return };
+        let Some(buffer) = image::RgbaImage::from_raw(f.width, f.height, f.bgra) else { return };
+        // GPUI's RenderImage holds BGRA, which is what Media Foundation gave us.
+        let image = Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(buffer)]));
+        if let Some(old) = self.image.replace(image) {
+            cx.drop_image(old, None);
+        }
+        cx.notify();
+    }
+}
+
+/// The animated covers alive now, ticked together (see `MotionView::new`).
+#[derive(Default)]
+struct Ticker {
+    views: Vec<WeakEntity<MotionView>>,
+    running: bool,
+}
+
+impl Global for Ticker {}
+
+/// Covers that play whenever their card is on screen (Home's "Made for You"): kept while their
+/// card is drawn, stopped once a frame passes without it (scrolled away, another page).
+#[derive(Default)]
+struct Live {
+    views: std::collections::HashMap<SharedString, (Entity<MotionView>, u64)>,
+    frame: u64,
+}
+
+impl Global for Live {}
+
+/// The playing cover for the card `key` (started on first use), at `px` device pixels wide.
+pub fn live(key: SharedString, url: &str, px: f32, radius: f32, cx: &mut App) -> AnyView {
+    let live = cx.default_global::<Live>();
+    let frame = live.frame;
+    if let Some((view, seen)) = live.views.get_mut(&key) {
+        *seen = frame;
+        return view.clone().into();
+    }
+    let view = cx.new(|cx| MotionView::new(url.to_string(), px as u32, false, radius, cx));
+    cx.default_global::<Live>().views.insert(key, (view.clone(), frame));
+    view.into()
+}
+
+/// Start of a window frame: covers whose card wasn't drawn in the last one stop.
+pub fn next_frame(cx: &mut App) {
+    let live = cx.default_global::<Live>();
+    let frame = live.frame;
+    live.views.retain(|_, (_, seen)| *seen >= frame);
+    live.frame += 1;
 }
 
 impl Render for MotionView {
@@ -182,18 +249,25 @@ fn decode(path: &Path, frame: &mut dyn FnMut(Frame), stop: &AtomicBool) -> windo
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET)?;
         let result = (|| {
-            let mut attrs = None;
-            MFCreateAttributes(&mut attrs, 1)?;
-            let attrs = attrs.expect("attributes");
-            // Let Media Foundation convert to RGB32 for us.
-            attrs.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
             let stream = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+            // The decoder's own NV12, converted here (cheaper than Media Foundation's RGB conversion;
+            // decoding on the graphics card was tried too: more CPU and RAM for these small videos).
             let open = || -> windows::core::Result<IMFSourceReader> {
-                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), &attrs)?;
+                let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_os_str()), None)?;
                 let want = MFCreateMediaType()?;
                 want.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
-                want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+                want.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)?;
                 reader.SetCurrentMediaType(stream, None, &want)?;
+                // One worker thread per cover: by default the decoder runs a thread per core for
+                // each video, which cost far more than these small loops need.
+                if let Ok(ex) = reader.cast::<IMFSourceReaderEx>() {
+                    let mut decoder = None;
+                    if ex.GetTransformForStream(stream, 0, None, &mut decoder).is_ok()
+                        && let Some(attrs) = decoder.and_then(|d| d.GetAttributes().ok())
+                    {
+                        let _ = attrs.SetUINT32(&CODECAPI_AVDecNumWorkerThreads, 1);
+                    }
+                }
                 Ok(reader)
             };
             let mut reader = open()?;
@@ -213,39 +287,22 @@ fn decode(path: &Path, frame: &mut dyn FnMut(Frame), stop: &AtomicBool) -> windo
                     continue;
                 }
                 let Some(sample) = sample else { continue };
-                // Rows are padded (486 px wide, 512 px apart). The sample's own buffer is usually 2D
-                // and tells the real pitch (and points at the top row even when stored bottom-up);
-                // otherwise the pitch is what the plain buffer holds per row.
-                let row = w * 4;
-                let mut bgra = vec![0u8; row * h];
-                let copy = |top: *const u8, pitch: isize, bgra: &mut [u8]| {
-                    for y in 0..h {
-                        let line = std::slice::from_raw_parts(top.offset(y as isize * pitch), row);
-                        bgra[y * row..(y + 1) * row].copy_from_slice(line);
-                    }
-                };
-                if let Ok(buffer) = sample.GetBufferByIndex(0)?.cast::<IMF2DBuffer>() {
-                    let (mut top, mut pitch) = (std::ptr::null_mut(), 0i32);
-                    buffer.Lock2D(&mut top, &mut pitch)?;
-                    copy(top, pitch as isize, &mut bgra);
-                    buffer.Unlock2D()?;
-                } else {
-                    let buffer = sample.ConvertToContiguousBuffer()?;
-                    let (mut top, mut len) = (std::ptr::null_mut(), 0u32);
-                    buffer.Lock(&mut top, None, Some(&mut len))?;
-                    // The decoder works on 16-pixel blocks: a 486 px frame arrives 496 px wide and
-                    // tall. Take the first pitch the buffer size splits into whole rows.
-                    let len = len as usize;
-                    let pitch = [w.next_multiple_of(16) * 4, w.next_multiple_of(32) * 4, row]
-                        .into_iter()
-                        .find(|p| len % p == 0 && len / p >= h)
-                        .unwrap_or((len / h).max(row));
-                    copy(top, pitch as isize, &mut bgra);
-                    buffer.Unlock()?;
-                }
-                for px in bgra.chunks_exact_mut(4) {
-                    px[3] = 255; // RGB32's fourth byte is padding
-                }
+                // NV12 as the decoder gives it: a Y plane, then U/V pairs at half resolution, rows
+                // and plane height padded to the decoder's 16-pixel blocks (a 486 px frame comes
+                // 496 or 512 px apart). Take the first pitch the buffer size splits into whole planes.
+                let buffer = sample.ConvertToContiguousBuffer()?;
+                let (mut top, mut len) = (std::ptr::null_mut(), 0u32);
+                buffer.Lock(&mut top, None, Some(&mut len))?;
+                let len = len as usize;
+                let plane = [w.next_multiple_of(16), w.next_multiple_of(32), w.next_multiple_of(64), w.next_multiple_of(128), w]
+                    .into_iter()
+                    .find_map(|p| {
+                        let rows = len * 2 / (3 * p);
+                        (len * 2 % (3 * p) == 0 && rows >= h && rows < h + 64).then_some((p, rows))
+                    });
+                let bgra = plane.map(|(pitch, rows)| nv12_to_bgra(std::slice::from_raw_parts(top, len), w, h, pitch, rows));
+                buffer.Unlock()?;
+                let Some(bgra) = bgra else { continue };
                 let start = *first.get_or_insert(time);
                 let due = clock + Duration::from_nanos((time - start).max(0) as u64 * 100);
                 if let Some(wait) = due.checked_duration_since(Instant::now()) {
@@ -261,9 +318,38 @@ fn decode(path: &Path, frame: &mut dyn FnMut(Frame), stop: &AtomicBool) -> windo
     }
 }
 
+/// NV12 (BT.709, video range) to BGRA. `pitch`: bytes per row of both planes; `rows`: rows of the
+/// padded Y plane, after which the U/V plane starts.
+fn nv12_to_bgra(src: &[u8], w: usize, h: usize, pitch: usize, rows: usize) -> Vec<u8> {
+    let mut out = vec![255u8; w * h * 4];
+    let uv = &src[pitch * rows..];
+    for y in 0..h {
+        let (luma, chroma) = (&src[y * pitch..y * pitch + w], &uv[(y / 2) * pitch..(y / 2) * pitch + (w & !1)]);
+        for x in 0..w {
+            let c = 298 * (luma[x] as i32 - 16);
+            let (u, v) = (chroma[(x & !1).min(chroma.len() - 2)] as i32 - 128, chroma[(x & !1).min(chroma.len() - 2) + 1] as i32 - 128);
+            let px = &mut out[(y * w + x) * 4..(y * w + x) * 4 + 3];
+            px[0] = ((c + 541 * u + 128) >> 8).clamp(0, 255) as u8;
+            px[1] = ((c - 55 * u - 136 * v + 128) >> 8).clamp(0, 255) as u8;
+            px[2] = ((c + 459 * v + 128) >> 8).clamp(0, 255) as u8;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{decode, pick, resolve};
+    use super::{decode, nv12_to_bgra, pick, resolve};
+
+    #[test]
+    fn converts_nv12() {
+        // 2x2 frame, pitch 4, 2 padded Y rows: white top row, black bottom row, neutral chroma.
+        let mut src = vec![235, 235, 0, 0, 16, 16, 0, 0];
+        src.extend([128, 128, 0, 0]);
+        let px = nv12_to_bgra(&src, 2, 2, 4, 2);
+        assert_eq!(&px[0..4], &[255, 255, 255, 255]);
+        assert_eq!(&px[8..12], &[0, 0, 0, 255]);
+    }
     use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]

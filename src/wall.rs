@@ -1,8 +1,8 @@
-//! Sign-in page background: tilted rows of chart albums, playlists and songs drifting slowly,
-//! every other row the other way (like Steam's sign-in wall), faint under the page's gradient.
+//! Sign-in page background: still, tilted rows of chart albums, playlists and songs (like
+//! Steam's sign-in wall), faint under the page's gradient.
 //! GPUI can't rotate elements, so each cover is rotated once on the CPU.
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use futures::future::join_all;
 use gpui_kit::*;
@@ -10,9 +10,8 @@ use image::RgbaImage;
 
 use crate::{api::Api, images};
 
-/// Row tilt (radians; rows fall to the right) and drift speed (design px per second).
+/// Row tilt (radians; rows fall to the right).
 const ANGLE: f32 = 0.33;
-const SPEED: f32 = 16.;
 /// Cover side and gap (design px), cover download size (px).
 const SIDE: f32 = 170.;
 const GAP: f32 = 18.;
@@ -22,7 +21,6 @@ const OPACITY: f32 = 0.2;
 
 pub struct Wall {
     tiles: Vec<Arc<RenderImage>>,
-    start: Instant,
 }
 
 impl Wall {
@@ -49,12 +47,11 @@ impl Wall {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.tiles = tiles.into_iter().map(Arc::new).collect();
-                this.start = Instant::now();
                 cx.notify();
             });
         })
         .detach();
-        Self { tiles: Vec::new(), start: Instant::now() }
+        Self { tiles: Vec::new() }
     }
 }
 
@@ -64,12 +61,9 @@ impl Render for Wall {
         if self.tiles.is_empty() {
             return wall;
         }
-        // Every display frame, so the drift is even (a timer's frames land unevenly between vsyncs).
-        window.request_animation_frame();
         // Window size in design units (the UI zoom is the rem size).
         let unit = f32::from(window.rem_size()) / 16.;
-        // Whole device pixels: fractional positions made layout round each cover's size up or
-        // down from frame to frame, which looked like shaking.
+        // Whole device pixels, so every cover has the same crisp size.
         let scale = window.scale_factor();
         let snap = |v: f32| px((v * unit * scale).round() / scale);
         let (w, h) = (f32::from(window.viewport_size().width) / unit, f32::from(window.viewport_size().height) / unit);
@@ -80,13 +74,11 @@ impl Render for Wall {
         let rows = (diag / pitch / 2.).ceil() as i32 + 1;
         let per_row = (diag / pitch).ceil() as i32 + 3;
         let len = per_row as f32 * pitch;
-        let t = self.start.elapsed().as_secs_f32();
-        let fade = OPACITY * (t / 1.5).min(1.);
         for r in -rows..=rows {
-            let dir = if r % 2 == 0 { 1. } else { -1. };
+            // Rows of the same covers would line up; every other row is shifted by half a cover.
+            let shift = if r % 2 == 0 { 0. } else { pitch / 2. };
             for k in 0..per_row {
-                // Along the row, wrapping around off-screen; across, one row per pitch.
-                let along = (k as f32 * pitch + dir * SPEED * t).rem_euclid(len) - len / 2.;
+                let along = k as f32 * pitch + shift - len / 2.;
                 let across = r as f32 * pitch;
                 let (x, y) = (w / 2. + cos * along - sin * across, h / 2. + sin * along + cos * across);
                 if x < -boxed || y < -boxed || x > w + boxed || y > h + boxed {
@@ -96,7 +88,7 @@ impl Render for Wall {
                 // Fainter towards the middle, where the sign-in text is.
                 let d = (((x - w / 2.) / (w * 0.3)).powi(2) + ((y - h / 2.) / (h * 0.42)).powi(2)).sqrt().min(1.);
                 let calm = 0.25 + 0.75 * d * d * (3. - 2. * d);
-                wall = wall.child(img(ImageSource::Render(tile.clone())).absolute().left(snap(x - boxed / 2.)).top(snap(y - boxed / 2.)).size(snap(boxed)).opacity(fade * calm));
+                wall = wall.child(img(ImageSource::Render(tile.clone())).absolute().left(snap(x - boxed / 2.)).top(snap(y - boxed / 2.)).size(snap(boxed)).opacity(OPACITY * calm));
             }
         }
         wall

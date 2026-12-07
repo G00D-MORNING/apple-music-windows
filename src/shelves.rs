@@ -122,7 +122,8 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
                         let blank;
                         let item = if shown.contains(&j) { item } else { blank = Item { artwork: None, tall: None, wide: None, ..item.clone() }; &blank };
                         match style {
-                        ShelfStyle::Tall => tall_card(&format!("tall-{i}-{j}"), item, w, ctx, cx),
+                        // Only the cards actually on screen play their animated covers.
+                        ShelfStyle::Tall => tall_card(&format!("tall-{i}-{j}"), item, w, (first..=first + n).contains(&j), ctx, cx),
                         ShelfStyle::Feature => feature_card(j, item, w, ctx, cx),
                         ShelfStyle::Wide => wide_card(j, item, w, ctx, cx),
                         ShelfStyle::Live => cover_card(&format!("live-{i}-{j}"), item, w, 16., false, ctx, cx),
@@ -267,15 +268,16 @@ pub fn cover_card(key: &str, item: &Item, w: f32, radius: f32, captions: bool, c
         .w(u(w))
         .flex_none()
         .cursor_pointer()
-        .child(artwork_box(w, w, r, src).hover(|s| s.opacity(0.85)))
+        .child(artwork_box(w, w, r, src))
         .when(captions, |d| d.child(caption(item, round)))
         .on_click(open(item, ctx))
         .context_menu(menu_for(item, ctx))
         .into_any_element()
 }
 
-/// Home's top picks: 3:4 card, text on the artwork.
-fn tall_card(key: &str, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
+/// Home's top picks ("Made for You"): 3:4 card, text on the artwork, which moves while the card
+/// is on screen (`play`).
+fn tall_card(key: &str, item: &Item, w: f32, play: bool, ctx: &Ctx, cx: &mut App) -> AnyElement {
     let h = (w * 4. / 3.).round();
     let bg: Hsla = item.bg_color.as_deref().and_then(hex).unwrap_or(rgb(0x2a2a2a).into());
     let fw = fetch_px(w);
@@ -283,8 +285,15 @@ fn tall_card(key: &str, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElem
     let cover = if full.is_none() { item.artwork.as_deref().and_then(|a| images::image(a, fw, cx)) } else { None };
     let fade = if full.is_some() { black() } else { bg };
     let backing = full.is_none();
+    let id = SharedString::from(format!("{key}-{}", item.id));
+    let px = w * images::scale(cx);
+    let motion = item
+        .tall_motion
+        .as_deref()
+        .filter(|_| play && ctx.player.read(cx).settings.motion)
+        .map(|url| crate::motion::live(id.clone(), url, px, 6., cx));
     div()
-        .id(SharedString::from(format!("{key}-{}", item.id)))
+        .id(id)
         .relative()
         .w(u(w))
         .h(u(h))
@@ -292,8 +301,9 @@ fn tall_card(key: &str, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElem
         .rounded(u(6.))
         .when(backing, |d| d.bg(bg))
         .cursor_pointer()
-        .hover(|s| s.opacity(0.9))
         .when_some(full, |d, s| d.child(img(s).absolute().inset_0().size_full().rounded(u(6.)).object_fit(ObjectFit::Cover)))
+        // Over the still artwork, under the gradient that keeps the title readable.
+        .when_some(motion, |d, m| d.child(div().absolute().inset_0().child(m)))
         .when_some(cover, |d, s| d.child(img(s).absolute().top_0().left_0().w(u(w)).h(u(w)).rounded_t(u(6.))))
         .child(div().absolute().inset_0().rounded(u(6.)).bg(linear_gradient(
             180.,
@@ -353,7 +363,6 @@ fn feature_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyEl
                 .h(u(h))
                 .rounded(u(9.))
                 .bg(bg)
-                .hover(|s| s.opacity(0.9))
                 .when_some(wide, |d, s| d.child(img(s).size_full().rounded(u(9.)).object_fit(ObjectFit::Cover)))
                 .when_some(cover, |d, s| {
                     d.child(div().absolute().right(u(16.)).bottom(u(16.)).size(u(h * 0.6)).rounded(u(4.)).shadow_lg().child(art(s, 4.)))
@@ -390,7 +399,7 @@ fn wide_box(id: SharedString, w: f32, src: Option<ImageSource>, title: String, s
         .w(u(w))
         .flex_none()
         .cursor_pointer()
-        .child(artwork_box(w, (w * 9. / 16.).round(), 6., src).hover(|s| s.opacity(0.85)))
+        .child(artwork_box(w, (w * 9. / 16.).round(), 6., src))
         .child(
             v_flex()
                 .w_full()
@@ -501,7 +510,7 @@ fn episode(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement
         .flex_none()
         .gap(u(20.))
         .cursor_pointer()
-        .child(artwork_box(96., 96., 4., src).hover(|s| s.opacity(0.85)))
+        .child(artwork_box(96., 96., 4., src))
         .child(
             v_flex()
                 .flex_1()
