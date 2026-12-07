@@ -13,7 +13,7 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED
 use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
 use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::Win32::UI::Shell::{DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink};
+use windows::Win32::UI::Shell::{DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ITaskbarList, ShellLink, TaskbarList};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, SetWindowSubclass, Shell_NotifyIconW};
@@ -244,8 +244,10 @@ fn write_jump_list(on: bool) -> windows::core::Result<()> {
     }
 }
 
-/// Apple's sign-in opens in a popup of the web view, which Windows would show with the web view's
-/// icon: give the popups of our own web view the app icon.
+/// Apple's sign-in opens in a popup of the web view, which Windows shows as a separate app with
+/// the web view's icon. Our web view's popups become windows of the app instead: owned by its
+/// window (so no taskbar button of their own; it comes back to the front when they close) and
+/// with its icon.
 pub fn brand_popups() {
     let me = std::process::id();
     let mut ours = Vec::new();
@@ -262,16 +264,29 @@ pub fn brand_popups() {
         }
         let _ = CloseHandle(snap);
         let (Some(small), Some(large)) = (app_icon(false), app_icon(true)) else { return };
-        let state = (ours, small, large);
-        unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
-            let (ours, small, large) = unsafe { &*(data.0 as *const (Vec<u32>, HICON, HICON)) };
+        let state = (ours, small, large, hwnd());
+        unsafe extern "system" fn each(popup: HWND, data: LPARAM) -> BOOL {
+            let (ours, small, large, app) = unsafe { &*(data.0 as *const (Vec<u32>, HICON, HICON, HWND)) };
             let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-            if ours.contains(&pid) && unsafe { IsWindowVisible(hwnd) }.as_bool() {
-                unsafe {
-                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
-                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(large.0 as isize)));
+            unsafe { GetWindowThreadProcessId(popup, Some(&mut pid)) };
+            // Real windows only (title bar), not the web view's menus and tooltips.
+            let framed = unsafe { GetWindowLongW(popup, GWL_STYLE) } as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+            if !ours.contains(&pid) || !framed || !unsafe { IsWindowVisible(popup) }.as_bool() {
+                return BOOL(1);
+            }
+            unsafe {
+                if GetWindowLongPtrW(popup, GWLP_HWNDPARENT) != app.0 as isize {
+                    SetWindowLongPtrW(popup, GWLP_HWNDPARENT, app.0 as isize);
+                    let ex = GetWindowLongW(popup, GWL_EXSTYLE) & !(WS_EX_APPWINDOW.0 as i32);
+                    SetWindowLongW(popup, GWL_EXSTYLE, ex);
+                    // The taskbar keeps a button it already made; take it away.
+                    if let Ok(bar) = CoCreateInstance::<_, ITaskbarList>(&TaskbarList, None, CLSCTX_INPROC_SERVER) {
+                        let _ = bar.HrInit();
+                        let _ = bar.DeleteTab(popup);
+                    }
                 }
+                SendMessageW(popup, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
+                SendMessageW(popup, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(large.0 as isize)));
             }
             BOOL(1)
         }

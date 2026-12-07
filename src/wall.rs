@@ -2,20 +2,17 @@
 //! every other row the other way (like Steam's sign-in wall), faint under the page's gradient.
 //! GPUI can't rotate elements, so each cover is rotated once on the CPU.
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{sync::Arc, time::Instant};
 
 use futures::future::join_all;
 use gpui_kit::*;
 use image::RgbaImage;
 
-use crate::{api::Api, images, ui::u};
+use crate::{api::Api, images};
 
 /// Row tilt (radians; rows fall to the right) and drift speed (design px per second).
 const ANGLE: f32 = 0.33;
-const SPEED: f32 = 9.;
+const SPEED: f32 = 16.;
 /// Cover side and gap (design px), cover download size (px).
 const SIDE: f32 = 170.;
 const GAP: f32 = 18.;
@@ -26,8 +23,6 @@ const OPACITY: f32 = 0.2;
 pub struct Wall {
     tiles: Vec<Arc<RenderImage>>,
     start: Instant,
-    /// Redraws ~30 times a second while the wall moves.
-    ticker: Option<Task<()>>,
 }
 
 impl Wall {
@@ -55,19 +50,11 @@ impl Wall {
             let _ = this.update(cx, |this, cx| {
                 this.tiles = tiles.into_iter().map(Arc::new).collect();
                 this.start = Instant::now();
-                this.ticker = Some(cx.spawn(async move |this, cx| {
-                    loop {
-                        cx.background_executor().timer(Duration::from_millis(33)).await;
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
-                            break;
-                        }
-                    }
-                }));
                 cx.notify();
             });
         })
         .detach();
-        Self { tiles: Vec::new(), start: Instant::now(), ticker: None }
+        Self { tiles: Vec::new(), start: Instant::now() }
     }
 }
 
@@ -77,8 +64,14 @@ impl Render for Wall {
         if self.tiles.is_empty() {
             return wall;
         }
+        // Every display frame, so the drift is even (a timer's frames land unevenly between vsyncs).
+        window.request_animation_frame();
         // Window size in design units (the UI zoom is the rem size).
         let unit = f32::from(window.rem_size()) / 16.;
+        // Whole device pixels: fractional positions made layout round each cover's size up or
+        // down from frame to frame, which looked like shaking.
+        let scale = window.scale_factor();
+        let snap = |v: f32| px((v * unit * scale).round() / scale);
         let (w, h) = (f32::from(window.viewport_size().width) / unit, f32::from(window.viewport_size().height) / unit);
         let (sin, cos) = ANGLE.sin_cos();
         let pitch = SIDE + GAP;
@@ -103,7 +96,7 @@ impl Render for Wall {
                 // Fainter towards the middle, where the sign-in text is.
                 let d = (((x - w / 2.) / (w * 0.3)).powi(2) + ((y - h / 2.) / (h * 0.42)).powi(2)).sqrt().min(1.);
                 let calm = 0.25 + 0.75 * d * d * (3. - 2. * d);
-                wall = wall.child(img(ImageSource::Render(tile.clone())).absolute().left(u(x - boxed / 2.)).top(u(y - boxed / 2.)).size(u(boxed)).opacity(fade * calm));
+                wall = wall.child(img(ImageSource::Render(tile.clone())).absolute().left(snap(x - boxed / 2.)).top(snap(y - boxed / 2.)).size(snap(boxed)).opacity(fade * calm));
             }
         }
         wall

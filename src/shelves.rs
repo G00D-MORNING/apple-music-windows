@@ -96,7 +96,7 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
             let art_h = match style {
                 ShelfStyle::Tall => w * 4. / 3.,
                 ShelfStyle::Wide => w * 9. / 16.,
-                ShelfStyle::Feature => 60. + w / 1.75,
+                ShelfStyle::Feature => 60. + w / 2.4,
                 _ => w,
             };
             // Only cards on screen (and one either side) load artwork; the rest draw empty boxes,
@@ -198,9 +198,6 @@ fn scroller(key: SharedString, state: RowState, arrow_center: f32, children: Vec
                 .id(key.clone())
                 .items_start()
                 .px(u(GUTTER))
-                // Room above and below for a hovered card to grow into without being clipped.
-                .py(u(8.))
-                .my(u(-8.))
                 .gap(u(crate::ui::GAP))
                 .overflow_x_scroll()
                 // A vertical wheel must scroll the page, not this row.
@@ -260,55 +257,18 @@ fn menu_for(item: &Item, ctx: &Ctx) -> impl Fn(PopupMenu, &mut Window, &mut Cont
     move |menu, window, cx| card_menu(menu, &item, &ctx, window, cx)
 }
 
-/// `el` (`w`×`h`) scaled by `1 + 4% · t` around its center. GPUI has no transforms: it grows
-/// in size, and negative margins keep the layout around it in place.
-fn grown<E: Styled>(el: E, w: f32, h: f32, t: f32) -> E {
-    let (dw, dh) = (w * 0.02 * t, h * 0.02 * t);
-    el.w(u(w + 2. * dw)).h(u(h + 2. * dh)).ml(u(-dw)).mr(u(-dw)).mt(u(-dh)).mb(u(-dh))
-}
-
-/// The hovered card grows a little (and the one just left shrinks back), so it's clear what the
-/// pointer is on. How far each card is grown comes from the app (`AppView::hover_card`).
-fn hover_scale<E: Styled + IntoElement + 'static>(el: E, key: &SharedString, w: f32, h: f32, ctx: &Ctx) -> AnyElement {
-    match ctx.grow.get(key) {
-        Some(&t) if t > 0.001 => grown(el, w, h, t).into_any_element(),
-        _ => el.into_any_element(),
-    }
-}
-
-/// The card's hover area: smaller than the card while it isn't hovered and larger once it is,
-/// so a pointer resting on the edge doesn't make it flicker between the two. After a second on
-/// the card its animated cover (if Apple has one) starts, at `px` device pixels.
-fn hover_zone(key: &SharedString, motion: Option<String>, cover: bool, px: f32, radius: f32, ctx: &Ctx) -> Stateful<Div> {
-    let hovered = ctx.hover.as_ref() == Some(key);
-    let (app, key) = (ctx.app.clone(), key.clone());
-    div()
-        .id(SharedString::from(format!("{key}-hover")))
-        .absolute()
-        .inset(u(if hovered { -6. } else { 6. }))
-        .on_hover(move |hovered, _, cx| {
-            let _ = app.update(cx, |app, cx| app.hover_card(key.clone(), *hovered, motion.clone(), cover, px, radius, cx));
-        })
-}
-
 /// Square cover (round for artists) with title and subtitle under it.
 pub fn cover_card(key: &str, item: &Item, w: f32, radius: f32, captions: bool, ctx: &Ctx, cx: &mut App) -> AnyElement {
     let round = item.kind == Kind::Artist;
     let src = item.artwork.as_deref().and_then(|a| images::image(a, fetch_px(w), cx));
     let r = if round { w / 2. } else { radius };
-    let id = SharedString::from(format!("{key}-{}", item.id));
-    let motion = ctx.hover_motion.clone().filter(|_| ctx.hover.as_ref() == Some(&id));
-    let art = artwork_box(w, w, r, src).when_some(motion, |d, m| d.child(div().absolute().inset_0().child(m)));
-    let px = w * images::scale(cx);
     v_flex()
-        .id(id.clone())
-        .relative()
+        .id(SharedString::from(format!("{key}-{}", item.id)))
         .w(u(w))
         .flex_none()
         .cursor_pointer()
-        .child(hover_scale(art, &id, w, w, ctx))
+        .child(artwork_box(w, w, r, src).hover(|s| s.opacity(0.85)))
         .when(captions, |d| d.child(caption(item, round)))
-        .child(hover_zone(&id, item.motion.clone(), false, px, r, ctx))
         .on_click(open(item, ctx))
         .context_menu(menu_for(item, ctx))
         .into_any_element()
@@ -323,12 +283,8 @@ fn tall_card(key: &str, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElem
     let cover = if full.is_none() { item.artwork.as_deref().and_then(|a| images::image(a, fw, cx)) } else { None };
     let fade = if full.is_some() { black() } else { bg };
     let backing = full.is_none();
-    let id = SharedString::from(format!("{key}-{}", item.id));
-    // Home's top picks have tall animated covers (Apple's 3:4 motion art).
-    let motion = ctx.hover_motion.clone().filter(|_| ctx.hover.as_ref() == Some(&id));
-    let px = w * images::scale(cx);
-    let card = div()
-        .id(id.clone())
+    div()
+        .id(SharedString::from(format!("{key}-{}", item.id)))
         .relative()
         .w(u(w))
         .h(u(h))
@@ -361,18 +317,17 @@ fn tall_card(key: &str, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElem
                 )
                 .when(!item.subtitle.is_empty(), |d| d.child(div().text_size(u(12.)).opacity(0.82).truncate().child(item.subtitle.clone()))),
         )
-        .when_some(motion, |d, m| d.child(div().absolute().inset_0().child(m)))
-        .child(hover_zone(&id, item.tall_motion.clone(), true, px, 6., ctx))
         .on_click(open(item, ctx))
-        .context_menu(menu_for(item, ctx));
-    hover_scale(card, &id, w, h, ctx)
+        .context_menu(menu_for(item, ctx))
+        .into_any_element()
 }
 
 /// New/Radio hero card: label, title and curator above a wide banner.
 fn feature_card(j: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElement {
-    let h = (w / 1.75).round();
+    // The whole 2.4:1 banner: any crop of it cut off either its title or its subject.
+    let h = (w / 2.4).round();
     let fw = fetch_px(w);
-    let wide = item.wide.as_deref().and_then(|t| images::image_wh(&cropped(t), fw, fw * 4 / 7, cx));
+    let wide = item.wide.as_deref().and_then(|t| images::image_wh(&cropped(t), fw, fw * 5 / 12, cx));
     let cover = if wide.is_none() { item.artwork.as_deref().and_then(|a| images::image(a, fetch_px(h * 0.6), cx)) } else { None };
     let bg: Hsla = item.bg_color.as_deref().and_then(hex).unwrap_or(rgb(0x2a2a2a).into());
     let subtitle = if item.subtitle.is_empty() { item.tagline.clone() } else { item.subtitle.clone() };

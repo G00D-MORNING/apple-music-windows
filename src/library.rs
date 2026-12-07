@@ -777,7 +777,7 @@ fn content_language(tags: &[String], app: &str) -> String {
 // ── Fetching pages ─────────────────────────────────────────────────────────────────────────
 
 /// Query for Apple's editorial pages: wide/tall artwork and short notes for the hero cards.
-const EDITORIAL: &str = "platform=web&tabs=subscriber&extend=editorialArtwork,editorialVideo,plainEditorialNotes";
+const EDITORIAL: &str = "platform=web&tabs=subscriber&extend=editorialArtwork,plainEditorialNotes";
 
 async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
     let (kind, arg) = key.split_once(':').unwrap_or((key, ""));
@@ -958,7 +958,7 @@ async fn search(api: &Api, term: &str, library: bool) -> Result<Page> {
 }
 
 async fn recommendations(api: &Api) -> Result<Vec<Shelf>> {
-    let v = api.get("/v1/me/recommendations?limit=20&extend=editorialArtwork,editorialVideo,plainEditorialNotes").await?;
+    let v = api.get("/v1/me/recommendations?limit=20&extend=editorialArtwork,plainEditorialNotes").await?;
     Ok(non_empty(
         data(&v)
             .iter()

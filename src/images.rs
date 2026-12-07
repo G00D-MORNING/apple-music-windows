@@ -36,11 +36,6 @@ pub fn set_scale(scale: f32, cx: &mut App) {
     cx.default_global::<Artwork>().scale = scale;
 }
 
-/// Device pixels per design unit now (display scale × UI zoom).
-pub fn scale(cx: &mut App) -> f32 {
-    cx.default_global::<Artwork>().scale
-}
-
 /// Fills an mzstatic template (`…/{w}x{h}bb.jpg`, sometimes `{c}`/`{f}`).
 pub fn sized_wh(template: &str, w: u32, h: u32) -> String {
     template
@@ -61,35 +56,59 @@ pub fn image(template: &str, size: u32, cx: &mut App) -> Option<ImageSource> {
     image_wh(template, size, size, cx)
 }
 
+/// Device pixels to fetch for a box of `w`×`h` design units, in steps of 40 px so a slightly
+/// resized window reuses the same files.
+fn fetch_size(w: u32, h: u32, cx: &mut App) -> (u32, u32) {
+    let scale = cx.default_global::<Artwork>().scale;
+    let fw = ((w as f32 * scale / 40.).ceil() * 40.).max(40.);
+    (fw as u32, (fw * h as f32 / w.max(1) as f32).round() as u32)
+}
+
 /// Like `image` for a non-square size (banners, wide cards).
 pub fn image_wh(template: &str, w: u32, h: u32, cx: &mut App) -> Option<ImageSource> {
-    let scale = cx.default_global::<Artwork>().scale;
-    // Steps of 40 px, so a slightly resized window reuses the same files.
-    let fw = ((w as f32 * scale / 40.).ceil() * 40.).max(40.);
-    let fh = (fw * h as f32 / w.max(1) as f32).round();
-    let url = sized_wh(template, fw as u32, fh as u32);
-    let path = file_for(&url);
+    let (fw, fh) = fetch_size(w, h, cx);
+    let url = sized_wh(template, fw, fh);
+    cached(template, url.clone(), url, None, cx)
+}
+
+/// Like `image_wh`, but cut from the top left of the whole artwork here instead of by Apple's
+/// smart crop (`sr`), which cuts the heads off the category tiles' square artwork.
+pub fn image_anchored(template: &str, w: u32, h: u32, cx: &mut App) -> Option<ImageSource> {
+    let (fw, fh) = fetch_size(w, h, cx);
+    // The whole picture (`bb` fits without cropping), big enough to cover the box up to 4:1.
+    let side = fw.max(4 * fh);
+    let whole = sized_wh(&template.replace("sr.", "bb."), side, side);
+    cached(template, format!("{whole}#{fw}x{fh}"), whole, Some((fw, fh)), cx)
+}
+
+/// The file for `key` if it's on disk; else starts its download (from `url`, cropped to `crop`)
+/// and shows the template's last ready size meanwhile, so resizing doesn't flash gray boxes.
+fn cached(template: &str, key: String, url: String, crop: Option<(u32, u32)>, cx: &mut App) -> Option<ImageSource> {
+    let path = file_for(&key);
     let state = cx.default_global::<Artwork>();
-    if state.on_disk.contains(&url) || path.exists() {
-        state.on_disk.insert(url.clone());
+    if state.on_disk.contains(&key) || path.exists() {
+        state.on_disk.insert(key.clone());
         if state.last.len() > 5000 {
             state.last.clear();
         }
-        state.last.insert(template.to_string(), url);
+        state.last.insert(template.to_string(), key);
         return Some(path.into());
     }
-    let fallback = state.last.get(template).map(|u| file_for(u).into());
-    if state.pending.insert(url.clone()) {
-        download(url, path, cx);
+    let fallback = state.last.get(template).map(|k| file_for(k).into());
+    if state.pending.insert(key.clone()) {
+        download(key, url, path, crop, cx);
     }
     fallback
 }
 
-fn download(url: String, path: PathBuf, cx: &mut App) {
+fn download(key: String, url: String, path: PathBuf, crop: Option<(u32, u32)>, cx: &mut App) {
     let http = cx.http_client();
     cx.spawn(async move |cx| {
         let result: anyhow::Result<()> = async {
-            let bytes = fetch(&http, &url).await?;
+            let mut bytes = fetch(&http, &url).await?;
+            if let Some((w, h)) = crop {
+                bytes = cx.background_executor().spawn(async move { cover_top_left(&bytes, w, h) }).await?;
+            }
             std::fs::create_dir_all(path.parent().expect("art dir"))?;
             let tmp = path.with_extension("tmp");
             std::fs::write(&tmp, bytes)?;
@@ -99,15 +118,27 @@ fn download(url: String, path: PathBuf, cx: &mut App) {
         .await;
         cx.update(|cx| {
             let state = cx.default_global::<Artwork>();
-            state.pending.remove(&url);
+            state.pending.remove(&key);
             match result {
-                Ok(()) => _ = state.on_disk.insert(url),
+                Ok(()) => _ = state.on_disk.insert(key),
                 Err(err) => eprintln!("artwork {url}: {err:#}"),
             }
             cx.refresh_windows();
         });
     })
     .detach();
+}
+
+/// Scales the picture to cover `w`×`h` and keeps its top left part (JPEG).
+fn cover_top_left(bytes: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
+    let img = image::load_from_memory(bytes)?.to_rgb8();
+    let s = (w as f32 / img.width() as f32).max(h as f32 / img.height() as f32);
+    let (rw, rh) = (((img.width() as f32 * s).ceil() as u32).max(w), ((img.height() as f32 * s).ceil() as u32).max(h));
+    let scaled = image::imageops::resize(&img, rw, rh, image::imageops::FilterType::CatmullRom);
+    let part = image::imageops::crop_imm(&scaled, 0, 0, w, h).to_image();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&part)?;
+    Ok(out)
 }
 
 pub(crate) async fn fetch(http: &Arc<dyn HttpClient>, url: &str) -> anyhow::Result<Vec<u8>> {
@@ -198,6 +229,15 @@ mod tests {
         assert_eq!(sized_wh("https://a/x/{w}x{h}bb.jpg", 80, 80), "https://a/x/80x80bb.jpg");
         assert_eq!(sized_wh("https://a/x/{w}x{h}{c}.{f}", 40, 40), "https://a/x/40x40bb.jpg");
         assert_ne!(file_for("a"), file_for("b"));
+        // A wide hero keeps its left part, a square tile its top.
+        let mut png = Vec::new();
+        image::RgbImage::from_fn(240, 100, |x, _| image::Rgb([if x < 30 { 255 } else { 0 }, 0, 0]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let cut = image::load_from_memory(&cover_top_left(&png, 70, 40).unwrap()).unwrap().to_rgb8();
+        assert_eq!(cut.dimensions(), (70, 40));
+        // The red strip on the far left survives (a centered crop would cut it).
+        assert!(cut.get_pixel(5, 20)[0] > 200 && cut.get_pixel(65, 20)[0] < 50);
         // Mostly saturated green with some gray noise -> green wins.
         let px = std::iter::repeat_n([40u8, 200, 60], 30).chain(std::iter::repeat_n([120u8, 120, 120], 40));
         let c = dominant(px).unwrap();

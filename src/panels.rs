@@ -1,5 +1,7 @@
 //! Right side panels toggled from the player pill: Lyrics (time-synced) and Playing Next.
 
+use std::time::{Duration, Instant};
+
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -11,6 +13,9 @@ use crate::{
     player_bar::Panel,
     ui::{u, DISPLAY_FONT, color, h_flex, icon, v_flex},
 };
+
+/// How long the lyrics stay where they were scrolled by hand before gliding back.
+const LYRICS_PAUSE: Duration = Duration::from_secs(3);
 
 impl AppView {
     /// The panel slides in and out (`closing`), and its left edge can be dragged to resize it.
@@ -77,27 +82,37 @@ impl AppView {
         };
         // Current line: the last one that has started (a small lead feels in sync, like Apple's).
         let current = lines.iter().rposition(|l| l.start <= time + 0.25);
-        // A new line glides up into place; between lines the list can be scrolled by hand.
-        if current != self.lyrics_line {
-            self.lyrics_line = current;
-            self.lyrics_follow = true;
+        // A new line glides into place, unless the list was scrolled by hand in the last 3 s;
+        // after that pause it glides back to the current line.
+        let browsing = self.lyrics_scrolled.is_some_and(|t| t.elapsed() < LYRICS_PAUSE);
+        if !browsing && (current != self.lyrics_line || self.lyrics_scrolled.take().is_some()) {
+            self.lyrics_glide = Some((self.lyrics_scroll.offset().y, Instant::now()));
         }
-        if self.lyrics_follow {
+        self.lyrics_line = current;
+        if !browsing && self.lyrics_glide.is_some() {
             self.follow_lyrics(current.unwrap_or(0), animate, window);
         }
-        let player = self.player.clone();
         v_flex()
             .id("lyrics")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.lyrics_scroll)
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.lyrics_scrolled = Some(Instant::now());
+                this.lyrics_glide = None;
+                // Come back once the pause is over, even if nothing else redraws (paused song).
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(LYRICS_PAUSE + Duration::from_millis(50)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }))
             .px_6()
             // Room to keep even the last lines up at the current line's spot.
             .pb(u(560.))
             .gap_4()
             .children(lines.into_iter().enumerate().map(|(i, line)| {
                 let active = Some(i) == current;
-                let player = player.clone();
                 div()
                     .id(("line", i))
                     .flex_none()
@@ -109,14 +124,19 @@ impl AppView {
                     .cursor_pointer()
                     .hover(|s| s.text_color(white().opacity(if active { 1.0 } else { 0.6 })))
                     .child(line.text.clone())
-                    // Click a line to jump there, like in Apple Music.
-                    .on_click(move |_, _, cx| player.update(cx, |p, cx| p.seek(line.start, cx)))
+                    // Click a line to jump there, like in Apple Music (and follow again at once).
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.lyrics_scrolled = None;
+                        this.player.update(cx, |p, cx| p.seek(line.start, cx));
+                    }))
             }))
             .into_any_element()
     }
 
-    /// One step of scrolling the current line to a fifth down the panel (Apple's spot for it).
+    /// One frame of gliding the current line to a fifth down the panel (Apple's spot for it):
+    /// 0.7 s, eased in and out, from where the list was when the glide began.
     fn follow_lyrics(&mut self, line: usize, animate: bool, window: &mut Window) {
+        let Some((from, since)) = self.lyrics_glide else { return };
         let s = &self.lyrics_scroll;
         // Line positions are known after the first layout; until then try again next frame.
         let Some(item) = s.bounds_for_item(line) else {
@@ -125,14 +145,13 @@ impl AppView {
         };
         let view = s.bounds();
         let target = (view.top() + view.size.height * 0.2 - item.top()).clamp(-s.max_offset().y, px(0.));
-        let y = s.offset().y;
-        let next = if animate { y + (target - y) * 0.16 } else { target };
-        if (target - next).abs() < px(0.5) {
-            s.set_offset(point(px(0.), target));
-            self.lyrics_follow = false;
-        } else {
-            s.set_offset(point(px(0.), next));
+        let t = if animate { (since.elapsed().as_secs_f32() / 0.7).min(1.) } else { 1. };
+        let eased = if t < 0.5 { 4. * t * t * t } else { 1. - (-2. * t + 2.).powi(3) / 2. };
+        s.set_offset(point(px(0.), from + (target - from) * eased));
+        if t < 1. {
             window.request_animation_frame();
+        } else {
+            self.lyrics_glide = None;
         }
     }
 

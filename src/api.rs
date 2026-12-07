@@ -232,9 +232,6 @@ pub struct Item {
     /// Animated cover (HLS playlist), when Apple has one.
     #[serde(default)]
     pub motion: Option<String>,
-    /// Tall (3:4) animated cover of Home's top picks.
-    #[serde(default)]
-    pub tall_motion: Option<String>,
 }
 
 impl Item {
@@ -298,7 +295,6 @@ impl Item {
                 .as_str()
                 .or(a["editorialVideo"]["motionSquareVideo1x1"]["video"].as_str())
                 .map(Into::into),
-            tall_motion: a["editorialVideo"]["motionTallVideo3x4"]["video"].as_str().map(Into::into),
         })
     }
 

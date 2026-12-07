@@ -122,7 +122,13 @@ window.amr = {
   toggle: guard('toggle', async () => { music.isPlaying ? music.pause() : await music.play(); }),
   next: guard('next', async () => { await music.skipToNextItem(); }),
   prev: guard('prev', async () => { await music.skipToPreviousItem(); }),
-  seek: guard('seek', async (t) => { await music.seekToTime(t); }),
+  // MusicKit's seekToTime hangs on seeks back into what isn't loaded, and the media element
+  // can't reach ahead what isn't loaded: backwards goes through the element, forwards through MusicKit.
+  seek: guard('seek', async (t) => {
+    const els = [...document.querySelectorAll('audio, video')];
+    const el = els.find((e) => !e.paused) ?? els.find((e) => e.currentSrc);
+    if (el && t < el.currentTime) el.currentTime = t; else await music.seekToTime(t);
+  }),
   volume: guard('volume', async (v) => { music.volume = v; }),
   // When our queue runs out, MusicKit keeps playing similar music (the Mac app's ∞ Autoplay).
   autoplay: guard('autoplay', async (on) => { music.autoplayEnabled = on; }),

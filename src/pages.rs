@@ -38,11 +38,6 @@ pub struct Ctx {
     pub playlist: Option<String>,
     pub sort: (SortKey, bool),
     pub grid: Grid,
-    /// Card under the pointer, how far each card is grown (0..1), and the hovered card's
-    /// animated cover.
-    pub hover: Option<SharedString>,
-    pub grow: Arc<std::collections::HashMap<SharedString, f32>>,
-    pub hover_motion: Option<AnyView>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -329,9 +324,6 @@ impl AppView {
             playlist: None,
             sort: self.sort,
             grid: Grid::new(800.),
-            hover: self.hover.clone(),
-            grow: self.grow_now.clone(),
-            hover_motion: self.hover_motion.clone().map(Into::into),
         }
     }
 
@@ -1308,8 +1300,9 @@ pub fn playlist_edit_items(menu: PopupMenu, item: &Item, library: &Entity<Librar
 fn category_tile(i: usize, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> impl IntoElement {
     let h = (w * 9. / 16.).round();
     let fw = fetch_px(w);
-    // Cropped to the tile's exact shape so its rounded corners are the image's corners.
-    let src = item.artwork.as_deref().and_then(|a| images::image_wh(&cropped(a), fw, fw * 9 / 16, cx));
+    // Cut from the top of the square artwork like the web player (Apple's smart crop cuts heads),
+    // to the tile's exact shape so its rounded corners are the image's corners.
+    let src = item.artwork.as_deref().and_then(|a| images::image_anchored(a, fw, fw * 9 / 16, cx));
     let bg = item.bg_color.as_deref().and_then(crate::ui::hex).unwrap_or(color::hover());
     // Apple writes "Apple Music\u{a0}Rock" with a no-break space on some tiles.
     let name = item.name.replace('\u{a0}', " ").trim_start_matches("Apple Music ").to_string();
