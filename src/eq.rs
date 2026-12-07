@@ -133,10 +133,10 @@ impl Render for EqView {
                     )
                     .child(div().text_size(u(13.)).child(tr("Ein")))
                     .child(div().flex_1())
-                    .child(Button::new("preset").outline().label(s.eq_preset.clone()).dropdown_menu(move |mut menu, _, _| {
+                    .child(Button::new("preset").outline().label(crate::i18n::preset(&s.eq_preset)).dropdown_menu(move |mut menu, _, _| {
                         for (name, values) in PRESETS {
                             let player = player.clone();
-                            menu = menu.item(PopupMenuItem::new(*name).on_click(move |_, _, cx| {
+                            menu = menu.item(PopupMenuItem::new(crate::i18n::preset(name)).on_click(move |_, _, cx| {
                                 player.update(cx, |p, cx| p.set_eq(true, *values, name, cx))
                             }));
                         }

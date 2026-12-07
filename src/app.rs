@@ -278,10 +278,10 @@ impl AppView {
                     _ => Route::Home,
                 };
                 this.navigate(route, cx);
-                if v["dialog"] == "settings" {
-                    let (player, window) = (this.player.clone(), this.window);
+                if v["dialog"] == "settings" || v["dialog"] == "equalizer" {
+                    let (player, window, eq) = (this.player.clone(), this.window, v["dialog"] == "equalizer");
                     cx.defer(move |cx| {
-                        let _ = window.update(cx, |_, window, cx| crate::dialogs::settings(player, window, cx));
+                        let _ = window.update(cx, |_, window, cx| if eq { crate::dialogs::equalizer(player, window, cx) } else { crate::dialogs::settings(player, window, cx) });
                     });
                 }
                 if v["panel"] == "lyrics" {
@@ -290,9 +290,10 @@ impl AppView {
                         cx.notify();
                     });
                 }
-                if v["panel"] == "queue" {
+                if v["panel"] == "queue" || v["panel"] == "none" {
+                    let open = (v["panel"] == "queue").then_some(Panel::Queue);
                     this.panels.update(cx, |p, cx| {
-                        p.open = Some(Panel::Queue);
+                        p.open = open;
                         cx.notify();
                     });
                 }

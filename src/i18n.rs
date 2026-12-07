@@ -56,6 +56,16 @@ pub fn trs(de: &str) -> String {
     }
 }
 
+/// An equalizer preset's name (stored by its German name) in the current language. Its own
+/// `#eq` keys: "Sprache" is also the settings' "Language".
+pub fn preset(de: &str) -> String {
+    let key = format!("{de}#eq");
+    match lang() {
+        0 => de.to_string(),
+        l => TABLE.iter().find(|(k, _)| *k == key).map_or_else(|| de.to_string(), |(_, tr)| tr[l - 1].to_string()),
+    }
+}
+
 /// `tr` for a template with one `{}`.
 pub fn trf(de: &'static str, arg: &str) -> String {
     tr(de).replacen("{}", arg, 1)
@@ -233,6 +243,36 @@ const TABLE: &[(&str, [&str; 4])] = &[
     ("System", ["System", "Sistema", "Système", "系统"]),
     // Windows: taskbar menu, notification area, window
     ("Nächster Titel#skip", ["Next Song", "Siguiente canción", "Morceau suivant", "下一首"]),
+    // Equalizer presets (see `preset`)
+    ("Flach#eq", ["Flat", "Plano", "Neutre", "平坦"]),
+    ("Akustik#eq", ["Acoustic", "Acústico", "Acoustique", "原声"]),
+    ("Bass-Booster#eq", ["Bass Booster", "Potenciador de graves", "Amplificateur de graves", "低音增强"]),
+    ("Bass-Booster stark#eq", ["Bass Booster Max", "Potenciador de graves máx.", "Amplificateur de graves max.", "低音增强（强）"]),
+    ("Sub-Bass#eq", ["Sub-Bass", "Subgraves", "Sub-basses", "超低音"]),
+    ("Bass & Höhen#eq", ["Bass & Treble", "Graves y agudos", "Graves et aigus", "低音和高音"]),
+    ("Club#eq", ["Club", "Club", "Club", "俱乐部"]),
+    ("Trap / 808#eq", ["Trap / 808", "Trap / 808", "Trap / 808", "Trap / 808"]),
+    ("Phonk#eq", ["Phonk", "Phonk", "Phonk", "Phonk"]),
+    ("Bass-Reduzierer#eq", ["Bass Reducer", "Reductor de graves", "Réducteur de graves", "低音减弱"]),
+    ("Dance#eq", ["Dance", "Dance", "Dance", "舞曲"]),
+    ("Deep#eq", ["Deep", "Deep", "Deep", "深沉"]),
+    ("Elektronisch#eq", ["Electronic", "Electrónica", "Électronique", "电子"]),
+    ("Hip-Hop#eq", ["Hip-Hop", "Hip-hop", "Hip-hop", "嘻哈"]),
+    ("Höhen-Booster#eq", ["Treble Booster", "Potenciador de agudos", "Amplificateur d'aigus", "高音增强"]),
+    ("Höhen-Reduzierer#eq", ["Treble Reducer", "Reductor de agudos", "Réducteur d'aigus", "高音减弱"]),
+    ("Jazz#eq", ["Jazz", "Jazz", "Jazz", "爵士"]),
+    ("Klassik#eq", ["Classical", "Clásica", "Classique", "古典"]),
+    ("Kleine Lautsprecher#eq", ["Small Speakers", "Altavoces pequeños", "Petits haut-parleurs", "小扬声器"]),
+    ("Latin#eq", ["Latin", "Latina", "Latino", "拉丁"]),
+    ("Loudness#eq", ["Loudness", "Loudness", "Loudness", "响度"]),
+    ("Lounge#eq", ["Lounge", "Lounge", "Lounge", "休闲"]),
+    ("Piano#eq", ["Piano", "Piano", "Piano", "钢琴"]),
+    ("Pop#eq", ["Pop", "Pop", "Pop", "流行"]),
+    ("R&B#eq", ["R&B", "R&B", "R&B", "节奏布鲁斯"]),
+    ("Rock#eq", ["Rock", "Rock", "Rock", "摇滚"]),
+    ("Sprache#eq", ["Spoken Word", "Voz hablada", "Voix parlée", "人声"]),
+    ("Stimmen-Booster#eq", ["Vocal Booster", "Potenciador vocal", "Amplificateur vocal", "人声增强"]),
+    ("Manuell#eq", ["Manual", "Manual", "Manuel", "手动"]),
     ("Steuerung", ["Controls", "Controles", "Commandes", "控制"]),
     ("Apple Music öffnen", ["Open Apple Music", "Abrir Apple Music", "Ouvrir Apple Music", "打开 Apple Music"]),
     ("Beenden", ["Quit", "Salir", "Quitter", "退出"]),
@@ -251,6 +291,8 @@ mod tests {
         assert_eq!(tr("Titel#col"), "Title");
         assert_eq!(trf("{} Titel", "3"), "3 songs");
         assert_eq!(date(2025, 2, 21, false), "21 February 2025");
+        assert_eq!(super::preset("Sprache"), "Spoken Word");
+        assert_eq!(super::preset("Bass-Booster stark"), "Bass Booster Max");
         set_language("de");
         assert_eq!(tr("Titel#col"), "Titel");
         assert_eq!(date(2025, 2, 21, false), "21. Februar 2025");
