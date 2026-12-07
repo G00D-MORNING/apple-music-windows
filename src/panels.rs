@@ -20,8 +20,6 @@ impl AppView {
             Panel::Queue => self.queue(cx),
         };
         let w = self.player.read(cx).settings.panel_width;
-        // Frosted glass tinted by the song, like the web player's translucent panel.
-        let wash = self.player.read(cx).current().and_then(|t| t.artwork.clone()).and_then(|a| images::wash(&a, cx));
         let edge = div()
             .id("panel-edge")
             .absolute()
@@ -44,14 +42,21 @@ impl AppView {
             .bg(white().opacity(0.04))
             .border_l_1()
             .border_color(color::stroke())
-            .when_some(wash, |d, w| d.child(img(ImageSource::Render(w)).absolute().inset_0().size_full().object_fit(ObjectFit::Fill).opacity(0.17)))
             // Fixed width inside, so the content slides instead of squeezing.
-            .child(v_flex().w(u(w)).h_full().pt(u(46.)).child(body))
+            .child(v_flex().w(u(w)).h_full().pt(u(46.)).child(if animate {
+                div()
+                    .size_full()
+                    .child(body)
+                    .with_animation(("panel-body", self.panel_swap), Animation::new(std::time::Duration::from_millis(240)).with_easing(ease_out_quint()), |d, t| d.opacity(t))
+                    .into_any_element()
+            } else {
+                body
+            }))
             .child(edge);
         if !animate {
             return el.into_any_element();
         }
-        el.with_animation(("panel", anim), Animation::new(std::time::Duration::from_millis(220)).with_easing(ease_out_quint()), move |d, t| {
+        el.with_animation(("panel", anim), Animation::new(crate::app::PANEL_ANIM).with_easing(ease_in_out), move |d, t| {
             d.w(u(w * if closing { 1. - t } else { t }))
         })
         .into_any_element()

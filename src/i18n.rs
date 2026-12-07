@@ -233,6 +233,7 @@ const TABLE: &[(&str, [&str; 4])] = &[
     ("System", ["System", "Sistema", "Système", "系统"]),
     // Windows: taskbar menu, notification area, window
     ("Nächster Titel#skip", ["Next Song", "Siguiente canción", "Morceau suivant", "下一首"]),
+    ("Steuerung", ["Controls", "Controles", "Commandes", "控制"]),
     ("Apple Music öffnen", ["Open Apple Music", "Abrir Apple Music", "Ouvrir Apple Music", "打开 Apple Music"]),
     ("Beenden", ["Quit", "Salir", "Quitter", "退出"]),
     ("Steuerung im Taskleistenmenü", ["Controls in the taskbar menu", "Controles en el menú de la barra de tareas", "Commandes dans le menu de la barre des tâches", "任务栏菜单中的播放控制"]),

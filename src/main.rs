@@ -21,6 +21,7 @@ mod eq;
 mod dialogs;
 mod token;
 mod ui;
+mod wall;
 
 use std::sync::Arc;
 

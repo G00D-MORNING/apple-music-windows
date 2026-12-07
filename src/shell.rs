@@ -8,13 +8,17 @@ use std::sync::{
 };
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui_kit::{App, MenuItem};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, WPARAM};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, StructuredStorage::PROPVARIANT};
+use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+use windows::Win32::UI::Shell::Common::{IObjectArray, IObjectCollection};
+use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
+use windows::Win32::UI::Shell::{DestinationList, EnumerableObjectCollection, ICustomDestinationList, IShellLinkW, ShellLink};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::{DefSubclassProc, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, SetWindowSubclass, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{BOOL, GUID, HSTRING, Interface, PCWSTR};
 use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::i18n::tr;
@@ -148,11 +152,8 @@ pub fn on_close() -> bool {
         let mut icon = icon_data(hwnd);
         icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         icon.uCallbackMessage = TRAY_MSG;
-        let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
-        // Resource 1 is the app icon (see build.rs), at the small icon size.
-        let size = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
-        if let Ok(h) = LoadImageW(module, PCWSTR(1 as _), IMAGE_ICON, size.0, size.1, LR_DEFAULTCOLOR) {
-            icon.hIcon = HICON(h.0);
+        if let Some(h) = app_icon(false) {
+            icon.hIcon = h;
         }
         for (dst, src) in icon.szTip.iter_mut().zip("Apple Music".encode_utf16()) {
             *dst = src;
@@ -182,18 +183,98 @@ fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, ..Default::default() }
 }
 
-/// Play/pause, next and previous at the top of the taskbar icon's menu (a jump list; GPUI starts
-/// the app with `--dock-action N` for them, which `hand_over` passes on). Off = empty list.
-pub fn taskbar_menu(on: bool, cx: &mut App) {
-    use crate::app::{NextTrack, PreviousTrack, TogglePlay};
-    let items = if on {
-        vec![
-            MenuItem::action(tr("Wiedergabe / Pause"), TogglePlay),
-            MenuItem::action(tr("Nächster Titel#skip"), NextTrack),
-            MenuItem::action(tr("Vorheriger Titel"), PreviousTrack),
-        ]
-    } else {
-        Vec::new()
-    };
-    cx.set_dock_menu(items);
+/// The app icon (resource 1, see build.rs) at the small or large system size.
+fn app_icon(large: bool) -> Option<HICON> {
+    unsafe {
+        let module = GetModuleHandleW(None).ok().map(|m| HINSTANCE(m.0));
+        let (w, h) = if large { (SM_CXICON, SM_CYICON) } else { (SM_CXSMICON, SM_CYSMICON) };
+        let icon = LoadImageW(module, PCWSTR(1 as _), IMAGE_ICON, GetSystemMetrics(w), GetSystemMetrics(h), LR_DEFAULTCOLOR).ok()?;
+        Some(HICON(icon.0))
+    }
+}
+
+/// Play/pause, next and previous at the top of the taskbar icon's menu, under "Steuerung" and
+/// with their symbols (icons 2-4 of the exe). Each starts the app with `--dock-action N`, which
+/// `hand_over` passes to the running copy. Off = no list.
+pub fn taskbar_menu(on: bool) {
+    if let Err(err) = write_jump_list(on) {
+        eprintln!("taskbar menu: {err:?}");
+    }
+}
+
+fn write_jump_list(on: bool) -> windows::core::Result<()> {
+    // System.Title: the text the jump list shows for a link.
+    const TITLE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xf29f85e0_4ff9_1068_ab91_08002b27b3d9), pid: 2 };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let list: ICustomDestinationList = CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+        if !on {
+            return list.DeleteList(PCWSTR::null());
+        }
+        let mut slots = 0;
+        // Entries the user removed from the list must not come back (Windows refuses the list then).
+        let removed: IObjectArray = list.BeginList(&mut slots)?;
+        let mut gone = Vec::new();
+        for i in 0..removed.GetCount()? {
+            let link: IShellLinkW = removed.GetAt(i)?;
+            let mut args = [0u16; 64];
+            link.GetArguments(&mut args)?;
+            gone.push(String::from_utf16_lossy(&args).trim_end_matches(' ').to_string());
+        }
+        let exe = HSTRING::from(std::env::current_exe().unwrap_or_default().as_os_str());
+        let items: IObjectCollection = CoCreateInstance(&EnumerableObjectCollection, None, CLSCTX_INPROC_SERVER)?;
+        for (i, (label, icon)) in [(tr("Wiedergabe / Pause"), 2), (tr("Nächster Titel#skip"), 3), (tr("Vorheriger Titel"), 4)].into_iter().enumerate() {
+            let args = format!("--dock-action {i}");
+            if gone.contains(&args) {
+                continue;
+            }
+            let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+            link.SetPath(&exe)?;
+            link.SetArguments(&HSTRING::from(args))?;
+            link.SetDescription(&HSTRING::from(label))?;
+            // Negative index = resource id.
+            link.SetIconLocation(&exe, -icon)?;
+            let store: IPropertyStore = link.cast()?;
+            store.SetValue(&TITLE, &PROPVARIANT::from(label))?;
+            store.Commit()?;
+            items.AddObject(&link)?;
+        }
+        list.AppendCategory(&HSTRING::from(tr("Steuerung")), &items)?;
+        list.CommitList()
+    }
+}
+
+/// Apple's sign-in opens in a popup of the web view, which Windows would show with the web view's
+/// icon: give the popups of our own web view the app icon.
+pub fn brand_popups() {
+    let me = std::process::id();
+    let mut ours = Vec::new();
+    unsafe {
+        // Our WebView2 browser process is started by us; its popups are its top-level windows.
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return };
+        let mut entry = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut entry).is_ok();
+        while ok {
+            if entry.th32ParentProcessID == me {
+                ours.push(entry.th32ProcessID);
+            }
+            ok = Process32NextW(snap, &mut entry).is_ok();
+        }
+        let _ = CloseHandle(snap);
+        let (Some(small), Some(large)) = (app_icon(false), app_icon(true)) else { return };
+        let state = (ours, small, large);
+        unsafe extern "system" fn each(hwnd: HWND, data: LPARAM) -> BOOL {
+            let (ours, small, large) = unsafe { &*(data.0 as *const (Vec<u32>, HICON, HICON)) };
+            let mut pid = 0;
+            unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+            if ours.contains(&pid) && unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                unsafe {
+                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(small.0 as isize)));
+                    SendMessageW(hwnd, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(large.0 as isize)));
+                }
+            }
+            BOOL(1)
+        }
+        let _ = EnumWindows(Some(each), LPARAM(&state as *const _ as isize));
+    }
 }

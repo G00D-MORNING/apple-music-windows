@@ -56,11 +56,13 @@ impl Api {
         } else {
             format!("{}l={}", if path.contains('?') { '&' } else { '?' }, self.lang)
         };
-        let req = Request::builder()
-            .method(method.clone())
-            .uri(format!("{HOST}{path}{lang}"))
+        let mut req = Request::builder().method(method.clone()).uri(format!("{HOST}{path}{lang}"));
+        // Signed out (the sign-in page's charts) there is no user token; the catalog works without.
+        if !self.user_token.is_empty() {
+            req = req.header("Music-User-Token", &self.user_token);
+        }
+        let req = req
             .header("Authorization", format!("Bearer {}", self.dev_token))
-            .header("Music-User-Token", &self.user_token)
             // The web player token only accepts apple.com origins.
             .header("Origin", "https://music.apple.com")
             .header("Content-Type", "application/json")
@@ -230,6 +232,9 @@ pub struct Item {
     /// Animated cover (HLS playlist), when Apple has one.
     #[serde(default)]
     pub motion: Option<String>,
+    /// Tall (3:4) animated cover of Home's top picks.
+    #[serde(default)]
+    pub tall_motion: Option<String>,
 }
 
 impl Item {
@@ -293,6 +298,7 @@ impl Item {
                 .as_str()
                 .or(a["editorialVideo"]["motionSquareVideo1x1"]["video"].as_str())
                 .map(Into::into),
+            tall_motion: a["editorialVideo"]["motionTallVideo3x4"]["video"].as_str().map(Into::into),
         })
     }
 

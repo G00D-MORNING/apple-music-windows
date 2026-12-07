@@ -56,7 +56,7 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
     let g = ctx.grid;
     let key = SharedString::from(format!("shelf-{i}-{}", s.title));
     let state = window
-        .use_keyed_state(key.clone(), cx, |_, _| RowState { scroll: ScrollHandle::new(), drag: Rc::default(), moved: Rc::default() })
+        .use_keyed_state(key.clone(), cx, |_, _| RowState { scroll: ScrollHandle::new(), drag: Rc::default() })
         .read(cx)
         .clone();
     let list_cols = g.cols.saturating_sub(2).max(2);
@@ -140,10 +140,20 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
 #[derive(Clone)]
 struct RowState {
     scroll: ScrollHandle,
-    /// Mouse x and scroll offset where a drag started.
+    /// Mouse x and scroll offset where the last press started.
     drag: Rc<Cell<Option<(Pixels, Pixels)>>>,
-    /// The press moved far enough to be a drag, so its release must not click a card.
-    moved: Rc<Cell<bool>>,
+}
+
+/// A row being dragged sideways (its key).
+struct RowDrag(SharedString);
+
+/// GPUI draws something under the pointer while dragging; rows show nothing.
+struct NoDragImage;
+
+impl Render for NoDragImage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        Empty
+    }
 }
 
 /// Horizontal row: arrow buttons on hover, drag with the mouse; the wheel keeps scrolling the page.
@@ -179,13 +189,13 @@ fn scroller(key: SharedString, state: RowState, arrow_center: f32, children: Vec
                 window.refresh();
             })
     };
-    let (down, mv, up) = (state.clone(), state.clone(), state.clone());
+    let (down, mv, row) = (state.clone(), state.clone(), key.clone());
     div()
         .relative()
         .group(group.clone())
         .child(
             h_flex()
-                .id(key)
+                .id(key.clone())
                 .items_start()
                 .px(u(GUTTER))
                 // Room above and below for a hovered card to grow into without being clipped.
@@ -196,31 +206,17 @@ fn scroller(key: SharedString, state: RowState, arrow_center: f32, children: Vec
                 // A vertical wheel must scroll the page, not this row.
                 .restrict_scroll_to_axis()
                 .track_scroll(&state.scroll)
-                .on_mouse_down(MouseButton::Left, move |e, _, _| {
-                    down.drag.set(Some((e.position.x, down.scroll.offset().x)));
-                    down.moved.set(false);
-                })
-                .on_mouse_move(move |e, window, _| {
-                    let Some((x0, off0)) = mv.drag.get() else { return };
-                    if e.pressed_button != Some(MouseButton::Left) {
-                        mv.drag.set(None);
+                .on_mouse_down(MouseButton::Left, move |e, _, _| down.drag.set(Some((e.position.x, down.scroll.offset().x))))
+                // Moving with the button down drags the row (and cancels the click on the card).
+                .on_drag(RowDrag(key.clone()), |_, _, _, cx| cx.new(|_| NoDragImage))
+                .on_drag_move(move |e: &DragMoveEvent<RowDrag>, window, cx| {
+                    if e.drag(cx).0 != row {
                         return;
                     }
-                    let dx = e.position.x - x0;
-                    if dx.abs() > px(4.) {
-                        mv.moved.set(true);
-                    }
-                    if mv.moved.get() {
-                        let x = (off0 + dx).clamp(-mv.scroll.max_offset().x, px(0.));
-                        mv.scroll.set_offset(point(x, px(0.)));
-                        window.refresh();
-                    }
-                })
-                .capture_any_mouse_up(move |_, _, cx| {
-                    up.drag.set(None);
-                    if up.moved.replace(false) {
-                        cx.stop_propagation(); // a drag, not a click on the card under the mouse
-                    }
+                    let Some((x0, off0)) = mv.drag.get() else { return };
+                    let x = (off0 + e.event.position.x - x0).clamp(-mv.scroll.max_offset().x, px(0.));
+                    mv.scroll.set_offset(point(x, px(0.)));
+                    window.refresh();
                 })
                 .children(children),
         )
@@ -272,24 +268,27 @@ fn grown<E: Styled>(el: E, w: f32, h: f32, t: f32) -> E {
 }
 
 /// The hovered card grows a little (and the one just left shrinks back), so it's clear what the
-/// pointer is on.
+/// pointer is on. How far each card is grown comes from the app (`AppView::hover_card`).
 fn hover_scale<E: Styled + IntoElement + 'static>(el: E, key: &SharedString, w: f32, h: f32, ctx: &Ctx) -> AnyElement {
-    let anim = || Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint());
-    match (ctx.hover.as_ref() == Some(key), ctx.hover_prev.as_ref() == Some(key)) {
-        (true, _) if ctx.animate => el.with_animation(("grow", ctx.hover_gen), anim(), move |e, t| grown(e, w, h, t)).into_any_element(),
-        (true, _) => grown(el, w, h, 1.).into_any_element(),
-        (false, true) if ctx.animate => el.with_animation(("shrink", ctx.hover_gen), anim(), move |e, t| grown(e, w, h, 1. - t)).into_any_element(),
+    match ctx.grow.get(key) {
+        Some(&t) if t > 0.001 => grown(el, w, h, t).into_any_element(),
         _ => el.into_any_element(),
     }
 }
 
-/// Reports hovering to the app: it scales the card and, after a second on it, starts the
-/// card's animated cover (if Apple has one) at `px` device pixels.
-fn on_hover(key: SharedString, item: &Item, px: f32, radius: f32, ctx: &Ctx) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
-    let (app, motion) = (ctx.app.clone(), item.motion.clone());
-    move |hovered, _, cx| {
-        let _ = app.update(cx, |app, cx| app.hover_card(key.clone(), *hovered, motion.clone(), px, radius, cx));
-    }
+/// The card's hover area: smaller than the card while it isn't hovered and larger once it is,
+/// so a pointer resting on the edge doesn't make it flicker between the two. After a second on
+/// the card its animated cover (if Apple has one) starts, at `px` device pixels.
+fn hover_zone(key: &SharedString, motion: Option<String>, cover: bool, px: f32, radius: f32, ctx: &Ctx) -> Stateful<Div> {
+    let hovered = ctx.hover.as_ref() == Some(key);
+    let (app, key) = (ctx.app.clone(), key.clone());
+    div()
+        .id(SharedString::from(format!("{key}-hover")))
+        .absolute()
+        .inset(u(if hovered { -6. } else { 6. }))
+        .on_hover(move |hovered, _, cx| {
+            let _ = app.update(cx, |app, cx| app.hover_card(key.clone(), *hovered, motion.clone(), cover, px, radius, cx));
+        })
 }
 
 /// Square cover (round for artists) with title and subtitle under it.
@@ -303,12 +302,13 @@ pub fn cover_card(key: &str, item: &Item, w: f32, radius: f32, captions: bool, c
     let px = w * images::scale(cx);
     v_flex()
         .id(id.clone())
+        .relative()
         .w(u(w))
         .flex_none()
         .cursor_pointer()
-        .on_hover(on_hover(id.clone(), item, px, r, ctx))
         .child(hover_scale(art, &id, w, w, ctx))
         .when(captions, |d| d.child(caption(item, round)))
+        .child(hover_zone(&id, item.motion.clone(), false, px, r, ctx))
         .on_click(open(item, ctx))
         .context_menu(menu_for(item, ctx))
         .into_any_element()
@@ -324,6 +324,9 @@ fn tall_card(key: &str, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElem
     let fade = if full.is_some() { black() } else { bg };
     let backing = full.is_none();
     let id = SharedString::from(format!("{key}-{}", item.id));
+    // Home's top picks have tall animated covers (Apple's 3:4 motion art).
+    let motion = ctx.hover_motion.clone().filter(|_| ctx.hover.as_ref() == Some(&id));
+    let px = w * images::scale(cx);
     let card = div()
         .id(id.clone())
         .relative()
@@ -358,7 +361,8 @@ fn tall_card(key: &str, item: &Item, w: f32, ctx: &Ctx, cx: &mut App) -> AnyElem
                 )
                 .when(!item.subtitle.is_empty(), |d| d.child(div().text_size(u(12.)).opacity(0.82).truncate().child(item.subtitle.clone()))),
         )
-        .on_hover(on_hover(id.clone(), &Item { motion: None, ..Item::default() }, 0., 6., ctx))
+        .when_some(motion, |d, m| d.child(div().absolute().inset_0().child(m)))
+        .child(hover_zone(&id, item.tall_motion.clone(), true, px, 6., ctx))
         .on_click(open(item, ctx))
         .context_menu(menu_for(item, ctx));
     hover_scale(card, &id, w, h, ctx)

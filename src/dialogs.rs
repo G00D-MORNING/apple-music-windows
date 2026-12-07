@@ -8,6 +8,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
 };
 use gpui_kit::*;
+use gpui_kit::component::dialog::DialogEntrance;
 use gpui_kit::prelude::FluentBuilder as _;
 
 use crate::i18n::{tr};
@@ -57,7 +58,7 @@ pub fn prompt(title: &'static str, ok: &'static str, initial: &str, window: &mut
     }
     input.update(cx, |s, cx| s.focus(window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.centered()
+        dialog.centered().entrance(DialogEntrance::Fade)
             .title(title)
             .width(px(420.))
             .child(Input::new(&input))
@@ -68,7 +69,7 @@ pub fn prompt(title: &'static str, ok: &'static str, initial: &str, window: &mut
 pub fn confirm(title: &'static str, message: String, ok: &'static str, window: &mut Window, cx: &mut App, on_ok: impl Fn(&mut App) + 'static) {
     let on_ok: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(move |_, cx| on_ok(cx));
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.centered()
+        dialog.centered().entrance(DialogEntrance::Fade)
             .title(title)
             .width(px(420.))
             .child(div().text_size(u(13.)).text_color(color::text2()).child(message.clone()))
@@ -78,13 +79,13 @@ pub fn confirm(title: &'static str, message: String, ok: &'static str, window: &
 
 pub fn equalizer(player: Entity<Player>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| EqView::new(player, cx));
-    window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(tr("Equalizer")).width(px(560.)).child(v_flex().child(view.clone())));
+    window.open_dialog(cx, move |dialog, _, _| dialog.centered().entrance(DialogEntrance::Fade).title(tr("Equalizer")).width(px(560.)).child(v_flex().child(view.clone())));
 }
 
 /// Full text behind a tr("MEHR") link (playlist/album description).
 pub fn text(title: String, subtitle: String, body: String, window: &mut Window, cx: &mut App) {
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.centered().width(px(560.)).child(
+        dialog.centered().entrance(DialogEntrance::Fade).width(px(560.)).child(
             v_flex()
                 .gap_1()
                 .child(div().font_family(crate::ui::DISPLAY_FONT).text_size(u(22.)).font_weight(FontWeight::BOLD).child(title.clone()))
@@ -105,7 +106,7 @@ pub fn artist_info(a: crate::library::ArtistPage, window: &mut Window, cx: &mut 
                 .child(div().text_size(u(11.)).text_color(color::text2()).child(label))
                 .child(div().text_size(u(13.)).font_weight(FontWeight::SEMIBOLD).child(value.to_string()))
         };
-        dialog.centered().width(px(680.)).child(
+        dialog.centered().entrance(DialogEntrance::Fade).width(px(680.)).child(
             v_flex()
                 .gap(u(20.))
                 .child(
@@ -175,7 +176,7 @@ pub fn language_button(player: Entity<Player>, current: String) -> AnyElement {
 /// Settings: language, size, animations, audio, shortcuts.
 pub fn settings(player: Entity<Player>, window: &mut Window, cx: &mut App) {
     let view = cx.new(|cx| SettingsView { player, capturing: None, focus: cx.focus_handle() });
-    window.open_dialog(cx, move |dialog, _, _| dialog.centered().title(tr("Einstellungen")).width(px(560.)).child(view.clone()));
+    window.open_dialog(cx, move |dialog, _, _| dialog.centered().entrance(DialogEntrance::Fade).title(tr("Einstellungen")).width(px(560.)).child(view.clone()));
 }
 
 pub struct SettingsView {
@@ -296,7 +297,7 @@ impl Render for SettingsView {
                                 let this = this.clone();
                                 move |on: &bool, _, cx| {
                                     let on = *on;
-                                    crate::shell::taskbar_menu(on, cx);
+                                    crate::shell::taskbar_menu(on);
                                     let _ = this.update(cx, |v, cx| v.change(cx, |s| s.taskbar_controls = on));
                                 }
                             }).into_any_element(),

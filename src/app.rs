@@ -81,7 +81,13 @@ pub fn rebind(cx: &mut App, action: &str, old: &str, new: &str) {
 }
 
 /// Slide time of the side panel.
-const PANEL_ANIM: Duration = Duration::from_millis(220);
+pub(crate) const PANEL_ANIM: Duration = Duration::from_millis(300);
+
+/// Hover grow: 260 ms, eased in and out, from the moment the direction last changed.
+fn grow_curve(since: std::time::Instant, now: std::time::Instant) -> f32 {
+    let t = (now.duration_since(since).as_secs_f32() / 0.26).min(1.);
+    if t < 0.5 { 4. * t * t * t } else { 1. - (-2. * t + 2.).powi(3) / 2. }
+}
 
 #[derive(Clone, PartialEq)]
 pub enum Route {
@@ -162,6 +168,8 @@ pub struct AppView {
     panel_anim: usize,
     last_panel: Option<Panel>,
     closing: Option<Panel>,
+    /// Bumped when the open panel switches between Lyrics and Up Next (content cross-fade).
+    pub(crate) panel_swap: usize,
     /// The music video view is shown (opens by itself when a video starts).
     pub(crate) video_open: bool,
     /// Where the player view was last put (None = hidden).
@@ -170,13 +178,15 @@ pub struct AppView {
     pub(crate) panel_drag: bool,
     /// The open page's animated cover (one at a time).
     pub(crate) motion: Option<Entity<crate::motion::MotionView>>,
-    /// Card under the pointer, the one it left, a counter restarting their grow/shrink, the
-    /// hovered card's animated cover and the second's wait before it starts.
+    /// Card under the pointer, the hovered card's animated cover and the second's wait before
+    /// it starts.
     pub(crate) hover: Option<SharedString>,
-    pub(crate) hover_prev: Option<SharedString>,
-    pub(crate) hover_gen: usize,
     pub(crate) hover_motion: Option<Entity<crate::motion::MotionView>>,
     hover_wait: Option<Task<()>>,
+    /// Cards growing or shrinking: (from, to, since). A change of direction starts from where the
+    /// card is, so nothing jumps. `grow_now` is this frame's progress per card.
+    grow: std::collections::HashMap<SharedString, (f32, f32, std::time::Instant)>,
+    pub(crate) grow_now: Arc<std::collections::HashMap<SharedString, f32>>,
     search_debounce: Option<Task<()>>,
     /// Track list of the open collection; recreated per page so each opens at the top.
     pub(crate) list: ListState,
@@ -190,6 +200,8 @@ pub struct AppView {
     /// What lists highlight; re-render only when it changes, not on every time tick.
     pub(crate) now: (Option<String>, bool),
     dev_token: Option<String>,
+    /// The sign-in page's moving cover wall (only while signed out).
+    wall: Option<Entity<crate::wall::Wall>>,
     focus: FocusHandle,
     window: AnyWindowHandle,
 }
@@ -206,7 +218,10 @@ impl AppView {
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe(&panels, |this, panels, cx| {
             let open = panels.read(cx).open;
-            if open != this.last_panel {
+            if open != this.last_panel && open.is_some() && this.last_panel.is_some() {
+                this.panel_swap += 1;
+                this.last_panel = open;
+            } else if open != this.last_panel {
                 this.panel_anim += 1;
                 this.closing = if open.is_none() { this.last_panel } else { None };
                 this.last_panel = open;
@@ -343,7 +358,7 @@ impl AppView {
             })
             .detach();
         }
-        crate::shell::taskbar_menu(Settings::load().taskbar_controls, cx);
+        crate::shell::taskbar_menu(Settings::load().taskbar_controls);
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -366,13 +381,14 @@ impl AppView {
             panel_anim: 0,
             last_panel: None,
             closing: None,
+            panel_swap: 0,
             panel_drag: false,
             motion: None,
             hover: None,
-            hover_prev: None,
-            hover_gen: 0,
             hover_motion: None,
             hover_wait: None,
+            grow: Default::default(),
+            grow_now: Default::default(),
             video_open: false,
             video_area: Rc::default(),
             search_debounce: None,
@@ -384,6 +400,7 @@ impl AppView {
             lang: crate::i18n::lang(),
             now: (None, false),
             dev_token: None,
+            wall: None,
             focus,
             window: window.window_handle(),
         };
@@ -411,15 +428,17 @@ impl AppView {
         cx.notify();
     }
 
-    /// A card was entered or left (see `shelves::on_hover`).
-    pub(crate) fn hover_card(&mut self, key: SharedString, hovered: bool, motion: Option<String>, px: f32, radius: f32, cx: &mut Context<Self>) {
+    /// A card was entered or left (see `shelves::hover_zone`).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn hover_card(&mut self, key: SharedString, hovered: bool, motion: Option<String>, cover: bool, px: f32, radius: f32, cx: &mut Context<Self>) {
         if hovered {
             if self.hover.as_ref() == Some(&key) {
                 return;
             }
             if let Some(old) = self.hover.replace(key.clone()) {
-                self.hover_prev = Some(old);
+                self.retarget(old, 0.);
             }
+            self.retarget(key.clone(), 1.);
             self.hover_motion = None;
             self.hover_wait = motion.filter(|_| self.player.read(cx).settings.motion).map(|url| {
                 // Only after resting on the card a second, so sweeping across a shelf starts nothing.
@@ -427,29 +446,56 @@ impl AppView {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     let _ = this.update(cx, |this, cx| {
                         if this.hover.as_ref() == Some(&key) {
-                            this.hover_motion = Some(cx.new(|cx| crate::motion::MotionView::new(url, px as u32, false, radius, cx)));
+                            this.hover_motion = Some(cx.new(|cx| crate::motion::MotionView::new(url, px as u32, cover, radius, cx)));
                             cx.notify();
                         }
                     });
                 })
             });
         } else if self.hover.as_ref() == Some(&key) {
-            self.hover_prev = self.hover.take();
+            self.hover = None;
+            self.retarget(key, 0.);
             self.hover_motion = None;
             self.hover_wait = None;
         } else {
             return;
         }
-        self.hover_gen += 1;
         cx.notify();
+    }
+
+    /// Start a card growing (1) or shrinking (0) from wherever it is now.
+    fn retarget(&mut self, key: SharedString, to: f32) {
+        let now = std::time::Instant::now();
+        let from = self.grow.get(&key).map_or(0., |&(a, b, since)| a + (b - a) * grow_curve(since, now));
+        self.grow.insert(key, (from, to, now));
+    }
+
+    /// This frame's grow progress per card; keeps frames coming while any card is moving.
+    fn step_grow(&mut self, animate: bool, window: &mut Window) {
+        let now = std::time::Instant::now();
+        let mut moving = false;
+        let mut current = std::collections::HashMap::new();
+        self.grow.retain(|key, &mut (from, to, since)| {
+            let t = if animate { grow_curve(since, now) } else { 1. };
+            moving |= t < 1.;
+            let v = from + (to - from) * t;
+            if v > 0.001 {
+                current.insert(key.clone(), v);
+            }
+            t < 1. || to > 0.
+        });
+        if moving {
+            window.request_animation_frame();
+        }
+        self.grow_now = Arc::new(current);
     }
 
     /// Leaving a page: nothing stays hovered.
     fn clear_hover(&mut self) {
         self.hover = None;
-        self.hover_prev = None;
         self.hover_motion = None;
         self.hover_wait = None;
+        self.grow.clear();
     }
 
     fn on_shell(&mut self, command: crate::shell::Command, cx: &mut Context<Self>) {
@@ -1096,7 +1142,13 @@ impl AppView {
 
     /// Signed out: the whole window is a sign-in page in Apple's style. The sign-in itself is
     /// Apple's own page (MusicKit's popup); this app never sees the password.
-    fn login(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn login(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.wall.is_none()
+            && let Some(dev) = self.dev_token.clone()
+        {
+            self.wall = Some(cx.new(|cx| crate::wall::Wall::new(dev, cx)));
+        }
+        let wall = self.wall.clone();
         let player = self.player.read(cx);
         let (language, error) = (player.settings.language.clone(), player.error.clone().filter(|e| e.starts_with("authorize")));
         let ready = self.dev_token.is_some();
@@ -1104,8 +1156,11 @@ impl AppView {
             .size_full()
             .relative()
             .bg(rgb(0x1c1c1e))
+            .children(wall)
             // Apple Music's red glowing in from the top.
             .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(rgb(0xfa2d48).opacity(0.22), 0.), linear_color_stop(rgb(0xfa2d48).opacity(0.), 0.6))))
+            // The covers fade out towards the bottom and behind the text, so it stays readable.
+            .child(div().absolute().inset_0().bg(linear_gradient(180., linear_color_stop(rgb(0x1c1c1e).opacity(0.), 0.55), linear_color_stop(rgb(0x1c1c1e).opacity(0.92), 1.))))
             .child(div().absolute().top_0().left_0().right_0().h(u(50.)).window_control_area(WindowControlArea::Drag))
             .child(
                 v_flex()
@@ -1148,7 +1203,18 @@ impl AppView {
                                     p.error = None;
                                     p.authorize();
                                     cx.notify();
+                                });
+                                // Apple's sign-in window gets the app icon as soon as it shows.
+                                cx.spawn(async move |this, cx| {
+                                    for _ in 0..600 {
+                                        cx.background_executor().timer(Duration::from_millis(300)).await;
+                                        crate::shell::brand_popups();
+                                        if this.update(cx, |this, cx| this.player.read(cx).authorized == Some(true)).unwrap_or(true) {
+                                            break;
+                                        }
+                                    }
                                 })
+                                .detach();
                             })),
                     )
                     .when_some(error, |d, _| d.child(div().pt(u(12.)).text_size(u(12.)).text_color(rgb(0xff6961)).child(tr("Die Anmeldung wurde abgebrochen. Versuche es noch einmal."))))
@@ -1194,8 +1260,7 @@ impl Render for AppView {
             self.lang = crate::i18n::lang();
             self.library.update(cx, |l, cx| l.set_language(cx));
             self.search.update(cx, |s, cx| s.set_placeholder(tr("Suchen"), window, cx));
-            let on = self.player.read(cx).settings.taskbar_controls;
-            crate::shell::taskbar_menu(on, cx);
+            crate::shell::taskbar_menu(self.player.read(cx).settings.taskbar_controls);
         }
         let zoom = self.player.read(cx).settings.zoom;
         // The UI zoom: every design size is in rems.
@@ -1206,14 +1271,15 @@ impl Render for AppView {
         if self.player.read(cx).authorized == Some(false) {
             return image_cache(self.images.clone()).size_full().font_family(crate::ui::FONT).text_color(color::text()).child(self.login(window, cx));
         }
+        self.wall = None;
         let tint = self.tint(cx);
         let panel = self.panels.read(cx).open;
+        self.step_grow(self.player.read(cx).settings.animations, window);
         let content = self.page(tint, window, cx);
         let animate = self.player.read(cx).settings.animations;
         let panel_w = self.player.read(cx).settings.panel_width;
         let side = panel.or(self.closing).map(|p| self.panel(p, panel.is_none(), self.panel_anim, animate, window, cx));
         let video = self.video_view(cx);
-        let pill_wash = self.player.read(cx).current().and_then(|t| t.artwork.clone()).and_then(|a| images::wash(&a, cx));
         let toolbar = self.toolbar(panel.is_some(), cx);
         // Content scrolling under the toolbar fades out behind it (macOS's scroll edge), so the
         // back button never sits on top of rows. Artist heroes run up to the edge instead.
@@ -1228,7 +1294,7 @@ impl Render for AppView {
         let content = div().size_full().child(content);
         let content = if animate {
             content
-                .with_animation(("page", self.page_anim), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(0.35 + 0.65 * t))
+                .with_animation(("page", self.page_anim), Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()), |d, t| d.opacity(0.25 + 0.75 * t))
                 .into_any_element()
         } else {
             content.into_any_element()
@@ -1286,8 +1352,6 @@ impl Render for AppView {
                                 // The pill swallows clicks: nothing underneath reacts to them.
                                 .occlude()
                                 .on_click(|_, _, _| {})
-                                // Frosted with the song's colors (GPUI can't blur the page under it).
-                                .when_some(pill_wash, |d, w| d.child(img(ImageSource::Render(w)).absolute().inset_0().size_full().rounded_full().object_fit(ObjectFit::Fill).opacity(0.22)))
                                 .child(self.bar.clone()),
                         ),
                     ),

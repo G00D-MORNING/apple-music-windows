@@ -38,13 +38,11 @@ pub struct Ctx {
     pub playlist: Option<String>,
     pub sort: (SortKey, bool),
     pub grid: Grid,
-    /// Card under the pointer, the one it just left (shrinking back), a counter restarting
-    /// their animations, the hovered card's animated cover, and whether to animate at all.
+    /// Card under the pointer, how far each card is grown (0..1), and the hovered card's
+    /// animated cover.
     pub hover: Option<SharedString>,
-    pub hover_prev: Option<SharedString>,
-    pub hover_gen: usize,
+    pub grow: Arc<std::collections::HashMap<SharedString, f32>>,
     pub hover_motion: Option<AnyView>,
-    pub animate: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -332,10 +330,8 @@ impl AppView {
             sort: self.sort,
             grid: Grid::new(800.),
             hover: self.hover.clone(),
-            hover_prev: self.hover_prev.clone(),
-            hover_gen: self.hover_gen,
+            grow: self.grow_now.clone(),
             hover_motion: self.hover_motion.clone().map(Into::into),
-            animate: self.player.read(cx).settings.animations,
         }
     }
 
@@ -984,7 +980,7 @@ fn columns(mode: RowMode, title: impl IntoElement, artist: impl IntoElement, alb
         cols.push(div().w(relative(0.27)).flex_none().pl_4().truncate().child(artist));
         cols.push(div().w(relative(0.28)).flex_none().pl_4().truncate().child(album));
     }
-    cols.push(div().w(u(56.)).flex_none().text_right().child(time));
+    cols.push(div().w(u(76.)).flex_none().pl_4().flex().justify_end().child(time));
     cols.push(div().w(u(40.)).flex_none().flex().justify_end().child(more));
     cols
 }
