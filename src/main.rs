@@ -1,6 +1,7 @@
 // No console window; run.ps1 (dev) redirects stderr to a log file instead.
 #![windows_subsystem = "windows"]
 
+mod airplay;
 mod api;
 mod app;
 mod engine;
@@ -18,6 +19,7 @@ mod share;
 mod shell;
 mod shelves;
 mod eq;
+mod fullscreen;
 mod dialogs;
 mod token;
 mod ui;

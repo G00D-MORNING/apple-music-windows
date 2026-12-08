@@ -24,7 +24,7 @@ use crate::{
     ui::{u, Tint, caption_buttons, color, h_flex, hex, icon, rim_button, round_button, v_flex},
 };
 
-actions!(amr, [TogglePlay, NextTrack, PreviousTrack, VolumeUp, VolumeDown, FocusSearch, GoBack]);
+actions!(amr, [TogglePlay, NextTrack, PreviousTrack, VolumeUp, VolumeDown, FocusSearch, GoBack, FullPlayer]);
 
 pub const CONTEXT: &str = "AppView";
 pub const SIDEBAR_W: f32 = 260.;
@@ -40,6 +40,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("VolumeDown", "Leiser", "ctrl-down"),
     ("FocusSearch", "Suchen", "ctrl-f"),
     ("GoBack", "Zurück", "alt-left"),
+    ("FullPlayer", "Vollbild-Player", "f11"),
 ];
 
 fn binding(action: &str, key: &str) -> Option<KeyBinding> {
@@ -55,6 +56,7 @@ fn binding(action: &str, key: &str) -> Option<KeyBinding> {
         "VolumeDown" => KeyBinding::new(key, VolumeDown, Some(CONTEXT)),
         "FocusSearch" => KeyBinding::new(key, FocusSearch, Some(CONTEXT)),
         "GoBack" => KeyBinding::new(key, GoBack, Some(CONTEXT)),
+        "FullPlayer" => KeyBinding::new(key, FullPlayer, Some(CONTEXT)),
         _ => return None,
     })
 }
@@ -143,6 +145,11 @@ pub struct AppView {
     pub(crate) player: Entity<Player>,
     pub(crate) panels: Entity<Panels>,
     bar: Entity<PlayerBar>,
+    /// The full screen player is open; its controls are a second, larger player bar.
+    pub(crate) full: bool,
+    pub(crate) full_bar: Entity<PlayerBar>,
+    /// Lyrics beside the artwork in the full screen player.
+    pub(crate) full_lyrics: bool,
     images: Entity<images::Images>,
     pub(crate) route: Route,
     history: Vec<Route>,
@@ -188,6 +195,8 @@ pub struct AppView {
     /// What lists highlight; re-render only when it changes, not on every time tick.
     pub(crate) now: (Option<String>, bool),
     dev_token: Option<String>,
+    /// Music user token and storefront the library is connected with.
+    session: Option<(String, String)>,
     /// The sign-in page's moving cover wall (only while signed out).
     wall: Option<Entity<crate::wall::Wall>>,
     /// Signing in from the sign-in page: the window comes back to the front once Apple's is done.
@@ -202,7 +211,8 @@ impl AppView {
         let player = cx.new(|_| Player::new());
         let panels = cx.new(|_| Panels { open: None });
         let app = cx.entity().downgrade();
-        let bar = cx.new(|cx| PlayerBar::new(player.clone(), panels.clone(), library.clone(), app, cx));
+        let bar = cx.new(|cx| PlayerBar::new(player.clone(), panels.clone(), library.clone(), app.clone(), false, cx));
+        let full_bar = cx.new(|cx| PlayerBar::new(player.clone(), panels.clone(), library.clone(), app, true, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Suchen")));
 
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
@@ -235,6 +245,10 @@ impl AppView {
         .detach();
         cx.observe(&player, |this, player, cx| {
             let p = player.read(cx);
+            // MusicKit has no login (any more): the remembered one is no good.
+            if p.authorized == Some(false) && this.session.take().is_some() {
+                let _ = std::fs::remove_file(token::data_dir().join("cache").join("session.json"));
+            }
             let now = (p.current().map(|t| t.play_id().to_string()), p.is_playing());
             let queue_open = this.panels.read(cx).open == Some(Panel::Queue);
             if now != this.now || p.authorized == Some(false) || queue_open {
@@ -248,7 +262,7 @@ impl AppView {
                     this.load_lyrics(cx);
                 }
                 cx.notify();
-            } else if this.panels.read(cx).open == Some(Panel::Lyrics) {
+            } else if this.panels.read(cx).open == Some(Panel::Lyrics) || this.full {
                 cx.notify(); // follow the lyrics line
             }
         })
@@ -258,10 +272,14 @@ impl AppView {
                 if std::mem::take(&mut this.signing_in) {
                     crate::shell::show();
                 }
-                let Some(dev) = this.dev_token.clone() else { return };
-                let api = Api::new(cx.http_client(), dev, user_token.clone(), storefront.clone());
-                this.library.update(cx, |lib, cx| lib.connect(api, cx));
-                this.load_route(cx);
+                // Remembered for the next start, which connects before MusicKit has loaded
+                // (signing out deletes it with the rest of the cache).
+                let session = (user_token.clone(), storefront.clone());
+                if this.session.as_ref() != Some(&session) {
+                    crate::api::cache_write("session", &session);
+                    this.connect(session, cx);
+                }
+                cx.notify(); // the loading badge waits for MusicKit too
             }
             PlayerEvent::Debug(v) => {
                 let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
@@ -289,6 +307,18 @@ impl AppView {
                         p.open = Some(Panel::Lyrics);
                         cx.notify();
                     });
+                }
+                // Full screen player without making the window full screen (tests run windowed).
+                if v["full"].is_boolean() {
+                    this.full = v["full"] == true;
+                    this.load_lyrics(cx);
+                }
+                // AirPlay to {host, port} (a test receiver), or back to this PC with "off".
+                if let Some(addr) = v["airplay"]["addr"].as_str().and_then(|a| a.parse().ok()) {
+                    let device = crate::airplay::Device { name: s("name"), addr };
+                    this.player.update(cx, |p, cx| p.airplay_to(Some(device), cx));
+                } else if v["airplay"] == "off" {
+                    this.player.update(cx, |p, cx| p.airplay_to(None, cx));
                 }
                 if v["panel"] == "queue" || v["panel"] == "none" {
                     let open = (v["panel"] == "queue").then_some(Panel::Queue);
@@ -333,8 +363,13 @@ impl AppView {
             let token = token::dev_token(http).await;
             this.update_in(cx, |this, window, cx| match token {
                 Ok(token) => {
+                    this.dev_token = Some(token.clone());
+                    // Signed in last time: the library loads while MusicKit is still starting
+                    // (and before the web view, which takes a moment to create).
+                    if let Some(session) = crate::api::cache_read::<(String, String)>("session") {
+                        this.connect(session, cx);
+                    }
                     this.player.update(cx, |p, cx| p.start_engine(&token, window, cx));
-                    this.dev_token = Some(token);
                 }
                 Err(err) => this.player.update(cx, |p, _| p.error = Some(format!("Token: {err:#}"))),
             })
@@ -361,6 +396,9 @@ impl AppView {
             player,
             panels,
             bar,
+            full: false,
+            full_bar,
+            full_lyrics: true,
             images: cx.new(|_| images::Images::new()),
             route: Route::Home,
             history: Vec::new(),
@@ -390,6 +428,7 @@ impl AppView {
             lang: crate::i18n::lang(),
             now: (None, false),
             dev_token: None,
+            session: None,
             wall: None,
             signing_in: false,
             focus,
@@ -403,6 +442,7 @@ impl AppView {
     fn sign_out(&mut self, cx: &mut Context<Self>) {
         self.player.update(cx, |p, cx| p.logout(cx));
         crate::api::clear_user_cache();
+        self.session = None;
         self.library.update(cx, |l, cx| {
             *l = Library::new();
             cx.notify();
@@ -535,6 +575,28 @@ impl AppView {
         cx.notify();
     }
 
+    /// Open or close the full screen player (the window goes full screen with it).
+    pub(crate) fn set_full(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.full == on || (on && self.player.read(cx).current().is_none()) {
+            return;
+        }
+        self.full = on;
+        self.lyrics_glide = None;
+        if window.is_fullscreen() != on {
+            window.toggle_fullscreen();
+        }
+        self.load_lyrics(cx);
+        cx.notify();
+    }
+
+    fn connect(&mut self, session: (String, String), cx: &mut Context<Self>) {
+        let Some(dev) = self.dev_token.clone() else { return };
+        let api = Api::new(cx.http_client(), dev, session.0.clone(), session.1.clone());
+        self.session = Some(session);
+        self.library.update(cx, |lib, cx| lib.connect(api, cx));
+        self.load_route(cx);
+    }
+
     fn load_route(&mut self, cx: &mut Context<Self>) {
         let route = self.route.clone();
         self.library.update(cx, |lib, cx| match &route {
@@ -575,8 +637,8 @@ impl AppView {
         }
     }
 
-    fn load_lyrics(&mut self, cx: &mut Context<Self>) {
-        if self.panels.read(cx).open != Some(Panel::Lyrics) {
+    pub(crate) fn load_lyrics(&mut self, cx: &mut Context<Self>) {
+        if self.panels.read(cx).open != Some(Panel::Lyrics) && !(self.full && self.full_lyrics) {
             return;
         }
         // Songs Apple has no lyrics for don't ask (the button is off for them).
@@ -585,7 +647,7 @@ impl AppView {
     }
 
     /// Window colors for the open page: Apple's own color of the artwork, like the web player.
-    fn tint(&self, cx: &mut Context<Self>) -> Tint {
+    pub(crate) fn tint(&self, cx: &mut Context<Self>) -> Tint {
         match &self.route {
             Route::Collection(id) => {
                 let color = self.library.read(cx).find(id).and_then(|i| i.bg_color.as_deref().and_then(hex));
@@ -1023,6 +1085,23 @@ impl AppView {
         let title = self.route.toolbar_title();
         let sortable = matches!(self.route, Route::Albums | Route::Songs | Route::AllPlaylists | Route::RecentlyAdded);
         let actions = self.page_actions(cx);
+        // Like Steam's "signing in": says the library is still on its way (stars, playlists).
+        let syncing = (self.library.read(cx).loading || self.player.read(cx).authorized.is_none()).then(|| {
+            h_flex()
+                .flex_none()
+                .h(u(28.))
+                .px_3()
+                .gap_2()
+                .rounded_full()
+                .bg(black().opacity(0.3))
+                .border_1()
+                .border_color(white().opacity(0.1))
+                .text_size(u(12.))
+                .text_color(color::text2())
+                .child(crate::ui::spinner(14.))
+                .child(tr("Mediathek wird geladen …"))
+                .with_animation("syncing", Animation::new(Duration::from_millis(300)).with_easing(ease_out_quint()), |d, t| d.opacity(t))
+        });
         div()
             .absolute()
             .top_0()
@@ -1049,7 +1128,8 @@ impl AppView {
                     })
                     .child(div().flex_1())
                     .when(sortable, |d| d.child(div().occlude().child(self.sort_menu(cx))))
-                    .children(actions),
+                    .children(actions)
+                    .children(syncing),
             )
             .when_some(title, |d, t| {
                 d.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(u(13.)).font_weight(FontWeight::SEMIBOLD).child(t))
@@ -1192,6 +1272,45 @@ impl Render for AppView {
             return image_cache(self.images.clone()).size_full().font_family(crate::ui::FONT).text_color(color::text()).child(self.login(window, cx));
         }
         self.wall = None;
+        let root = h_flex()
+            .id("app")
+            .key_context(CONTEXT)
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.player.update(cx, |p, cx| p.toggle(cx))))
+            .on_action(cx.listener(|this, _: &NextTrack, _, cx| this.player.update(cx, |p, cx| p.next(cx))))
+            .on_action(cx.listener(|this, _: &PreviousTrack, _, cx| this.player.update(cx, |p, cx| p.previous(cx))))
+            .on_action(cx.listener(|this, _: &VolumeUp, _, cx| this.player.update(cx, |p, cx| p.set_volume(p.volume + 0.1, cx))))
+            .on_action(cx.listener(|this, _: &VolumeDown, _, cx| this.player.update(cx, |p, cx| p.set_volume(p.volume - 0.1, cx))))
+            .on_action(cx.listener(|this, _: &GoBack, window, cx| {
+                if this.full {
+                    this.set_full(false, window, cx);
+                } else {
+                    this.back(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                this.set_full(false, window, cx);
+                this.navigate(Route::Search, cx);
+                this.search.update(cx, |s, cx| s.focus(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &FullPlayer, window, cx| this.set_full(!this.full, window, cx)))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if this.full && e.keystroke.key == "escape" {
+                    this.set_full(false, window, cx);
+                }
+            }))
+            // Clicking empty space gives keyboard focus back to the app (space = play/pause).
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.player.read(cx).release_focus();
+                window.focus(&this.focus, cx);
+            }))
+            .size_full()
+            .items_start()
+            .font_family(crate::ui::FONT)
+            .text_color(color::text());
+        if self.full {
+            return image_cache(self.images.clone()).size_full().child(root.child(self.full_player(window, cx)));
+        }
         let tint = self.tint(cx);
         let panel = self.panels.read(cx).open;
         let content = self.page(tint, window, cx);
@@ -1218,30 +1337,7 @@ impl Render for AppView {
         } else {
             content.into_any_element()
         };
-
-        let root = h_flex()
-            .id("app")
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &TogglePlay, _, cx| this.player.update(cx, |p, cx| p.toggle(cx))))
-            .on_action(cx.listener(|this, _: &NextTrack, _, cx| this.player.update(cx, |p, cx| p.next(cx))))
-            .on_action(cx.listener(|this, _: &PreviousTrack, _, cx| this.player.update(cx, |p, cx| p.previous(cx))))
-            .on_action(cx.listener(|this, _: &VolumeUp, _, cx| this.player.update(cx, |p, cx| p.set_volume(p.volume + 0.1, cx))))
-            .on_action(cx.listener(|this, _: &VolumeDown, _, cx| this.player.update(cx, |p, cx| p.set_volume(p.volume - 0.1, cx))))
-            .on_action(cx.listener(|this, _: &GoBack, _, cx| this.back(cx)))
-            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                this.navigate(Route::Search, cx);
-                this.search.update(cx, |s, cx| s.focus(window, cx));
-            }))
-            // Clicking empty space gives keyboard focus back to the app (space = play/pause).
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.player.read(cx).release_focus();
-                window.focus(&this.focus, cx);
-            }))
-            .size_full()
-            .items_start()
-            .font_family(crate::ui::FONT)
-            .text_color(color::text())
+        let root = root
             .child(self.sidebar(tint, cx))
             .child(
                 div()

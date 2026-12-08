@@ -107,6 +107,8 @@ const HISTORY_ITEMS: usize = 12;
 
 pub struct Library {
     api: Option<Api>,
+    /// The first refresh after connecting (playlists, Favourite Songs) is still running.
+    pub loading: bool,
     pub history: History,
     /// Pages/collections whose last fetch failed (the UI offers "Try Again" instead of spinning).
     failed: HashSet<String>,
@@ -130,15 +132,24 @@ pub struct Library {
 
 impl Library {
     pub fn new() -> Self {
+        let playlists: Vec<Item> = cache_read("playlists-v3").unwrap_or_default();
+        // Favourite Songs from disk at once: every star in the app is drawn from it.
+        let mut tracks = HashMap::new();
+        if let Some(fav) = playlists.iter().find(|p| p.fixed)
+            && let Some(list) = cache_read::<Vec<Track>>(&format!("tracks-{}", fav.id))
+        {
+            tracks.insert(fav.id.clone(), Arc::new(list));
+        }
         Self {
             api: None,
+            loading: false,
             history: cache_read("search-history").unwrap_or_default(),
             failed: HashSet::new(),
-            playlists: cache_read("playlists-v3").unwrap_or_default(),
+            playlists,
             pins: cache_read("pins-v2").unwrap_or_default(),
             recent: cache_read("recent-v2").unwrap_or_default(),
             profile: cache_read("profile").unwrap_or_default(),
-            tracks: HashMap::new(),
+            tracks,
             pages: HashMap::new(),
             known: HashMap::new(),
             fresh: HashSet::new(),
@@ -410,16 +421,24 @@ impl Library {
         // Recently added is endless; the newest page is what the page shows.
         self.refresh_list("recent-v2", "/v1/me/library/recently-added?limit=25".into(), false, cx);
         self.refresh_profile(cx);
+        self.loading = true;
+        // Favourite Songs first, before anything else queues up: every star depends on it. Its id
+        // is known from the last start; the first start waits for the playlist list.
+        let early = self.favourites().cloned().and_then(|f| self.refresh_tracks(f, cx));
         cx.spawn(async move |this, cx| {
             let result: Result<()> = async {
                 let playlists = items(&api.get_all("/v1/me/library/playlists").await?);
                 cache_write("playlists-v3", &playlists);
-                this.update(cx, |this, cx| {
+                let late = this.update(cx, |this, cx| {
                     this.playlists = playlists.clone();
                     cx.notify();
+                    this.favourites().cloned().and_then(|f| this.refresh_tracks(f, cx))
                 })?;
-                // Page colors and details for the sidebar's playlists (one small request each).
-                // Their songs load when a playlist is opened (shown from disk meanwhile).
+                for task in [early, late].into_iter().flatten() {
+                    task.await;
+                }
+                // Then page colors and details for the sidebar's playlists (one small request
+                // each). Their songs load when a playlist is opened (shown from disk meanwhile).
                 this.update(cx, |this, cx| playlists.iter().for_each(|p| this.refresh_item(p, cx)))?;
                 Ok(())
             }
@@ -427,6 +446,10 @@ impl Library {
             if let Err(err) = result {
                 eprintln!("library: refresh failed: {err:#}");
             }
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -550,7 +573,9 @@ impl Library {
 
     /// Star a song (it lands in Favourite Songs), like the Mac app's "Favorite".
     pub fn favourite(&mut self, song: &Track, on: bool, cx: &mut Context<Self>) {
-        let Some(id) = song.catalog_id.clone() else { return };
+        // Until Favourite Songs is known, a star that looks empty may be a favourite: a click
+        // then would take it away.
+        let Some(id) = song.catalog_id.clone().filter(|_| self.favourites_known()) else { return };
         if let Some(fav) = self.favourites().map(|f| f.id.clone()) {
             let mut list: Vec<Track> = self.tracks.get(&fav).map(|l| l.to_vec()).unwrap_or_default();
             list.retain(|t| t.play_id() != song.play_id());
@@ -678,6 +703,14 @@ impl Library {
     /// Shareable music.apple.com link of a catalog song.
     pub fn song_url(&self, song: &Track) -> Option<String> {
         Some(format!("https://music.apple.com/{}/song/{}", self.api.as_ref()?.storefront, song.catalog_id.as_ref()?))
+    }
+
+    /// Whether the stars can be trusted: Favourite Songs is loaded (or there is none).
+    pub fn favourites_known(&self) -> bool {
+        match self.favourites() {
+            Some(f) => self.tracks.contains_key(&f.id),
+            None => !self.loading && self.api.is_some(),
+        }
     }
 
     /// Whether a song is starred, i.e. in Favourite Songs.

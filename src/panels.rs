@@ -21,7 +21,7 @@ impl AppView {
     /// The panel slides in and out (`closing`), and its left edge can be dragged to resize it.
     pub(crate) fn panel(&mut self, panel: Panel, closing: bool, anim: usize, animate: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match panel {
-            Panel::Lyrics => self.lyrics(animate, window, cx),
+            Panel::Lyrics => self.lyrics(animate, 22., window, cx),
             Panel::Queue => self.queue(cx),
         };
         let w = self.player.read(cx).settings.panel_width;
@@ -44,7 +44,8 @@ impl AppView {
             .flex_none()
             .w(u(w))
             .overflow_hidden()
-            .bg(white().opacity(0.04))
+            // The pill's translucent shade, so panel and pill read as one set.
+            .bg(self.tint(cx).pill)
             .border_l_1()
             .border_color(color::stroke())
             // Fixed width inside, so the content slides instead of squeezing.
@@ -67,7 +68,8 @@ impl AppView {
         .into_any_element()
     }
 
-    fn lyrics(&mut self, animate: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// Time-synced lyrics at text size `size` (the panel's 22, bigger in the full screen player).
+    pub(crate) fn lyrics(&mut self, animate: bool, size: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let player = self.player.read(cx);
         let time = player.time;
         let Some(id) = player.current().filter(|t| t.lyrics).and_then(|t| t.catalog_id.clone()) else {
@@ -117,8 +119,8 @@ impl AppView {
                     .id(("line", i))
                     .flex_none()
                     .font_family(DISPLAY_FONT)
-                    .text_size(u(22.))
-                    .line_height(u(28.))
+                    .text_size(u(size))
+                    .line_height(u((size * 1.27).round()))
                     .font_weight(FontWeight::BOLD)
                     .text_color(if active { white() } else { white().opacity(0.32) })
                     .cursor_pointer()

@@ -36,9 +36,15 @@ impl Engine {
                     .expect("static response")
             })
             .with_initialization_script(format!("window.AMR_DEV_TOKEN = {};", serde_json::to_string(dev_token)?))
-            .with_ipc_handler(move |req| match serde_json::from_str(req.body()) {
-                Ok(event) => _ = events.unbounded_send(event),
-                Err(err) => eprintln!("engine: bad ipc message: {err}"),
+            .with_ipc_handler(move |req| {
+                // AirPlay audio (~30 messages a second) goes straight to the sender, past the UI.
+                if let Some(b64) = req.body().strip_prefix(r#"{"type":"pcm","d":""#).and_then(|s| s.strip_suffix(r#""}"#)) {
+                    return crate::airplay::feed(b64);
+                }
+                match serde_json::from_str(req.body()) {
+                    Ok(event) => _ = events.unbounded_send(event),
+                    Err(err) => eprintln!("engine: bad ipc message: {err}"),
+                }
             })
             // The Apple ID login opens a popup; wry blocks popups unless allowed.
             .with_new_window_req_handler(|_, _| NewWindowResponse::Allow)

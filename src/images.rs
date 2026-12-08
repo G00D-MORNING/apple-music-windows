@@ -83,12 +83,26 @@ pub fn image_anchored(template: &str, w: u32, h: u32, cx: &mut App) -> Option<Im
     // The whole picture (`bb` fits without cropping), big enough to cover the box up to 4:1.
     let side = fw.max(4 * fh);
     let whole = sized_wh(&template.replace("sr.", "bb."), side, side);
-    cached(template, format!("{whole}#{fw}x{fh}"), whole, Some((fw, fh)), cx)
+    cached(template, format!("{whole}#{fw}x{fh}"), whole, Some(Process::Crop(fw, fh)), cx)
 }
 
 /// The file for `key` if it's on disk; else starts its download (from `url`, cropped to `crop`)
 /// and shows the template's last ready size meanwhile, so resizing doesn't flash gray boxes.
-fn cached(template: &str, key: String, url: String, crop: Option<(u32, u32)>, cx: &mut App) -> Option<ImageSource> {
+/// Work done on a downloaded image before it is stored.
+#[derive(Clone, Copy)]
+enum Process {
+    Crop(u32, u32),
+    Blur,
+}
+
+/// The full screen player's background: the artwork blurred into soft color.
+pub fn blurred(template: &str, cx: &mut App) -> Option<ImageSource> {
+    let url = sized_wh(template, 120, 120);
+    // Its own fallback slot: other sizes of the artwork must never show the blurred one.
+    cached(&format!("{template}#blur"), format!("{url}#blur"), url, Some(Process::Blur), cx)
+}
+
+fn cached(template: &str, key: String, url: String, crop: Option<Process>, cx: &mut App) -> Option<ImageSource> {
     let path = file_for(&key);
     let state = cx.default_global::<Artwork>();
     if state.on_disk.contains(&key) || path.exists() {
@@ -106,13 +120,21 @@ fn cached(template: &str, key: String, url: String, crop: Option<(u32, u32)>, cx
     fallback
 }
 
-fn download(key: String, url: String, path: PathBuf, crop: Option<(u32, u32)>, cx: &mut App) {
+fn download(key: String, url: String, path: PathBuf, crop: Option<Process>, cx: &mut App) {
     let http = cx.http_client();
     cx.spawn(async move |cx| {
         let result: anyhow::Result<()> = async {
             let mut bytes = fetch(&http, &url).await?;
-            if let Some((w, h)) = crop {
-                bytes = cx.background_executor().spawn(async move { cover_top_left(&bytes, w, h) }).await?;
+            if let Some(process) = crop {
+                bytes = cx
+                    .background_executor()
+                    .spawn(async move {
+                        match process {
+                            Process::Crop(w, h) => cover_top_left(&bytes, w, h),
+                            Process::Blur => blur(&bytes),
+                        }
+                    })
+                    .await?;
             }
             std::fs::create_dir_all(path.parent().expect("art dir"))?;
             let tmp = path.with_extension("tmp");
@@ -143,6 +165,18 @@ fn cover_top_left(bytes: &[u8], w: u32, h: u32) -> anyhow::Result<Vec<u8>> {
     let part = image::imageops::crop_imm(&scaled, 0, 0, w, h).to_image();
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&part)?;
+    Ok(out)
+}
+
+/// 64 px, strongly blurred: stretched over a whole screen it is soft color, like Apple's.
+/// (Stored as PNG under the cache's .jpg name; images are recognized by their bytes.)
+fn blur(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let img = image::load_from_memory(bytes)?.to_rgb8();
+    let small = image::imageops::resize(&img, 64, 64, image::imageops::FilterType::Triangle);
+    let soft = image::imageops::blur(&small, 5.0);
+    // PNG: JPEG's 8 px blocks, stretched 30 times, showed as tiles.
+    let mut out = Vec::new();
+    soft.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)?;
     Ok(out)
 }
 

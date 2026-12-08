@@ -305,7 +305,9 @@ fn tall_card(key: &str, item: &Item, w: f32, play: bool, ctx: &Ctx, cx: &mut App
         // Over the still artwork, under the gradient that keeps the title readable.
         .when_some(motion, |d, m| d.child(div().absolute().inset_0().child(m)))
         .when_some(cover, |d, s| d.child(img(s).absolute().top_0().left_0().w(u(w)).h(u(w)).rounded_t(u(6.))))
-        .child(div().absolute().inset_0().rounded(u(6.)).bg(linear_gradient(
+        // A pixel larger than the artwork: with equal edges the artwork's anti-aliased corner
+        // showed through the gradient's as a bright fringe.
+        .child(div().absolute().top(gpui_kit::px(-1.)).left(gpui_kit::px(-1.)).right(gpui_kit::px(-1.)).bottom(gpui_kit::px(-1.)).rounded(u(7.)).bg(linear_gradient(
             180.,
             linear_color_stop(fade.opacity(0.), 0.5),
             linear_color_stop(fade.opacity(0.92), 0.92),

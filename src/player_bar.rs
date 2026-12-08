@@ -47,6 +47,8 @@ enum Knob {
 }
 
 pub struct PlayerBar {
+    /// The full screen player's large layout instead of the pill's.
+    full: bool,
     player: Entity<Player>,
     library: Entity<Library>,
     app: WeakEntity<crate::app::AppView>,
@@ -79,12 +81,14 @@ impl PlayerBar {
         panels: Entity<Panels>,
         library: Entity<Library>,
         app: WeakEntity<crate::app::AppView>,
+        full: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&player, |_, _, cx| cx.notify()).detach();
         cx.observe(&library, |_, _, cx| cx.notify()).detach();
         cx.observe(&panels, |_, _, cx| cx.notify()).detach();
         Self {
+            full,
             player,
             library,
             app,
@@ -231,7 +235,7 @@ fn control(id: &'static str, name: &'static str, size: f32, enabled: bool, activ
 impl PlayerBar {
     /// The pill's "…" menu, like the Mac mini player's: favourite, links, equalizer, autoplay.
     fn more_menu(&self, track: Option<crate::api::Track>, favourite: bool) -> impl IntoElement {
-        let (player, library, app) = (self.player.clone(), self.library.clone(), self.app.clone());
+        let (player, library, app, full) = (self.player.clone(), self.library.clone(), self.app.clone(), self.full);
         // The pill sits at the bottom edge, so its menu opens upwards.
         more_button("more").dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, cx| {
             let autoplay = player.read(cx).settings.autoplay;
@@ -264,6 +268,13 @@ impl PlayerBar {
                 }
                 None => menu,
             };
+            let menu = match app.clone().upgrade().filter(|_| !full) {
+                Some(_) => {
+                    let app = app.clone();
+                    menu.item(PopupMenuItem::new(tr("Vollbild-Player")).on_click(move |_, window, cx| _ = app.update(cx, |a, cx| a.set_full(true, window, cx))))
+                }
+                None => menu,
+            };
             menu.item(PopupMenuItem::new(tr("Equalizer …")).on_click(move |_, window, cx| crate::dialogs::equalizer(p_eq.clone(), window, cx)))
                 .item(PopupMenuItem::new(tr("Autoplay")).checked(autoplay).on_click(move |_, _, cx| p_auto.update(cx, |p, cx| p.toggle_autoplay(cx))))
         })
@@ -275,18 +286,8 @@ impl PlayerBar {
     /// pill itself (no box of its own, like the web player's).
     #[allow(clippy::too_many_arguments)]
     fn now_playing(&mut self, t: Track, art: Option<ImageSource>, favourite: bool, live: bool, time: f64, duration: f64, cx: &mut Context<Self>) -> AnyElement {
-        let star = t.catalog_id.is_some().then(|| {
-            let (lib, t) = (self.library.clone(), t.clone());
-            // The star toggles the favourite, like the web player's.
-            div()
-                .id("fav")
-                .flex_none()
-                .cursor_pointer()
-                .text_color(if favourite { color::accent() } else { color::text3() })
-                .hover(|s| s.text_color(color::accent()))
-                .child(icon(if favourite { "star.fill" } else { "star" }, 10.))
-                .on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&t, !favourite, cx)))
-        });
+        let star = self.star(&t, favourite, 10., cx);
+        let app = self.app.clone();
         h_flex()
             .flex_1()
             .min_w_0()
@@ -295,6 +296,10 @@ impl PlayerBar {
             .gap(u(10.))
             .child(
                 div()
+                    .id("art")
+                    // Opens the full screen player, like clicking the Mac app's artwork.
+                    .cursor_pointer()
+                    .on_click(move |_, window, cx| _ = app.update(cx, |a, cx| a.set_full(true, window, cx)))
                     .size(u(34.))
                     .flex_none()
                     .rounded(u(5.))
@@ -322,6 +327,23 @@ impl PlayerBar {
                     .when(!live, |d| d.child(div().mt(u(-5.)).mb(u(-6.)).child(self.slider(Knob::Seek, (time / duration.max(1.0)) as f32, cx)))),
             )
             .into_any_element()
+    }
+
+    /// The favourite star: toggles it, like the web player's. Faint and inert until Favourite
+    /// Songs has loaded (see Library::favourite).
+    fn star(&self, t: &Track, favourite: bool, size: f32, cx: &App) -> Option<Stateful<Div>> {
+        let known = self.library.read(cx).favourites_known();
+        t.catalog_id.is_some().then(|| {
+            let (lib, t) = (self.library.clone(), t.clone());
+            div()
+                .id("fav")
+                .flex_none()
+                .text_color(if favourite { color::accent() } else { color::text3() })
+                .when(!known, |d| d.opacity(0.4))
+                .when(known, |d| d.cursor_pointer().hover(|s| s.text_color(color::accent())))
+                .child(icon(if favourite { "star.fill" } else { "star" }, size))
+                .on_click(move |_, _, cx| lib.update(cx, |l, cx| l.favourite(&t, !favourite, cx)))
+        })
     }
 
     /// Text that opens the song's album or artist (underlined on hover), like the web player's.
@@ -362,7 +384,7 @@ impl PlayerBar {
             .relative()
             .w_full()
             .overflow_hidden()
-            .text_size(u(11.))
+            .text_size(u(if self.full { 16. } else { 11. }))
             .text_color(color::text2())
             .on_hover(cx.listener(|bar, hovered: &bool, _, cx| bar.hover_marquee(*hovered, cx)))
             .child(canvas(move |b, _, _| box_cell.set(b.size.width), |_, _, _, _| {}).absolute().size_full())
@@ -412,8 +434,162 @@ impl PlayerBar {
     }
 }
 
+impl PlayerBar {
+    /// The full screen player's column: artwork, title, progress, controls and volume, sized to
+    /// the screen.
+    fn full_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let player = self.player.read(cx);
+        let Some(t) = player.current().cloned() else { return div().into_any_element() };
+        let playing = player.is_playing();
+        let (time, duration, volume) = (player.time, player.duration, player.volume);
+        let (shuffled, repeat, live, in_queue) = (player.shuffled(), player.repeat, player.station.is_some(), player.index.is_some());
+        let favourite = self.library.read(cx).is_favourite(&t);
+        // Design units: the window in px over the UI zoom.
+        let zoom = f32::from(window.rem_size()) / 16.;
+        let vp = window.viewport_size();
+        let side = (f32::from(vp.height) * 0.46).min(f32::from(vp.width) * 0.3).min(600.) / zoom;
+        let art = t.artwork.as_deref().and_then(|a| images::image(a, side as u32, cx));
+        let entity = self.player.clone();
+        let on = |f: fn(&mut Player, &mut Context<Player>)| {
+            let entity = entity.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| entity.update(cx, f)
+        };
+        let star = self.star(&t, favourite, 15., cx);
+        v_flex()
+            .w(u(side))
+            .gap(u(14.))
+            .child(
+                div()
+                    .size(u(side))
+                    .flex_none()
+                    .rounded(u(12.))
+                    .shadow_2xl()
+                    .bg(color::hover())
+                    .map(|d| match art {
+                        Some(a) => d.child(crate::ui::art(a, 12.)),
+                        None => d.flex().items_center().justify_center().text_color(color::text3()).child(icon("music.note", side * 0.3)),
+                    }),
+            )
+            .child(
+                v_flex()
+                    .mt(u(10.))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(self.link("title", 0, t.title.clone(), false, &t).min_w_0().truncate().text_size(u(22.)).font_weight(FontWeight::BOLD))
+                            .children(star)
+                            .child(div().flex_1())
+                            .child(self.more_menu(Some(t.clone()), favourite)),
+                    )
+                    .child(self.subtitle(&t, cx)),
+            )
+            .when(!live, |d| {
+                d.child(
+                    v_flex().child(self.slider(Knob::Seek, (time / duration.max(1.0)) as f32, cx)).child(
+                        h_flex()
+                            .justify_between()
+                            .text_size(u(11.))
+                            .text_color(color::text3())
+                            .child(fmt_time(time))
+                            .child(format!("-{}", fmt_time((duration - time).max(0.0)))),
+                    ),
+                )
+            })
+            .child(
+                h_flex()
+                    .justify_center()
+                    .gap(u(18.))
+                    .child(control("shuffle", "shuffle", 18., in_queue, shuffled).size(u(44.)).on_click(on(Player::toggle_shuffle)))
+                    .child(control("prev", "backward.fill", 26., in_queue, false).size(u(54.)).on_click(on(Player::previous)))
+                    .child(control("toggle", if playing { "pause.fill" } else { "play.fill" }, 36., true, false).size(u(66.)).on_click(on(Player::toggle)))
+                    .child(control("next", "forward.fill", 26., true, false).size(u(54.)).on_click(on(Player::next)))
+                    .child(
+                        control("repeat", if repeat == Repeat::One { "repeat.1" } else { "repeat" }, 18., in_queue, repeat != Repeat::Off)
+                            .size(u(44.))
+                            .on_click(on(Player::cycle_repeat)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .text_color(color::text3())
+                    .child(icon("speaker.fill", 11.))
+                    .child(div().flex_1().child(self.slider(Knob::Volume, volume, cx)))
+                    .child(icon("speaker.3.fill", 11.)),
+            )
+            .into_any_element()
+    }
+}
+
+impl PlayerBar {
+    /// AirPlay button with the Mac app's list: this computer and the receivers on the network.
+    fn airplay_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::popover::Popover;
+        let player = self.player.clone();
+        let active = self.player.read(cx).airplay.is_some();
+        let search = player.clone();
+        Popover::new("airplay")
+            .anchor(Anchor::BottomRight)
+            .on_open_change(move |open: &bool, _, cx| {
+                if *open {
+                    search.update(cx, |p, cx| p.search_devices(cx));
+                }
+            })
+            .trigger(
+                Button::new("airplay-button")
+                    .ghost()
+                    .size(u(34.))
+                    .rounded_full()
+                    .text_color(if active { color::accent() } else { color::text() })
+                    .child(icon("airplayaudio", 15.)),
+            )
+            .content(move |_, _, cx| {
+                let popover = cx.entity();
+                let p = player.read(cx);
+                let current = p.airplay.as_ref().map(|s| s.device.name.clone());
+                let connecting = p.airplay_connecting.clone();
+                let error = p.airplay_error.clone();
+                let devices = p.devices.clone();
+                let row = |id: SharedString, label: String, symbol: &'static str, checked: bool, busy: bool, device: Option<crate::airplay::Device>| {
+                    let (player, popover) = (player.clone(), popover.clone());
+                    h_flex()
+                        .id(id)
+                        .h(u(38.))
+                        .px_2()
+                        .gap_3()
+                        .rounded(u(7.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(color::hover()))
+                        .child(div().size(u(26.)).flex_none().rounded_full().bg(white().opacity(0.12)).flex().items_center().justify_center().child(icon(symbol, 12.)))
+                        .child(div().flex_1().min_w_0().truncate().text_size(u(13.)).child(label))
+                        .when(busy, |d| d.child(crate::ui::spinner(14.)))
+                        .when(checked, |d| d.child(div().text_color(color::accent()).child(icon("checkmark", 12.))))
+                        .on_click(move |_, window, cx| {
+                            player.update(cx, |p, cx| p.airplay_to(device.clone(), cx));
+                            popover.update(cx, |s, cx| s.dismiss(window, cx));
+                        })
+                };
+                v_flex()
+                    .w(u(270.))
+                    .gap(u(2.))
+                    .child(div().px_2().pb_1().text_size(u(12.)).font_weight(FontWeight::SEMIBOLD).text_color(color::text2()).child(tr("Lautsprecher und Fernseher")))
+                    .child(row("ap-here".into(), tr("Dieser Computer").into(), "speaker.2.fill", current.is_none() && connecting.is_none(), false, None))
+                    .children(devices.into_iter().enumerate().map(|(i, d)| {
+                        let (checked, busy) = (current.as_deref() == Some(d.name.as_str()), connecting.as_deref() == Some(d.name.as_str()));
+                        row(format!("ap-{i}").into(), d.name.clone(), "airplayaudio", checked, busy, Some(d))
+                    }))
+                    .when(p.devices.is_empty(), |d| d.child(div().px_2().py_1().text_size(u(12.)).text_color(color::text3()).child(tr("Keine AirPlay-Geräte gefunden"))))
+                    .when_some(error, |d, e| d.child(div().px_2().py_1().text_size(u(12.)).text_color(rgb(0xff6961)).child(e)))
+            })
+    }
+}
+
 impl Render for PlayerBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.full {
+            return self.full_view(window, cx);
+        }
         let player = self.player.read(cx);
         let track: Option<Track> = player.current().cloned();
         let has = track.is_some();
@@ -485,10 +661,12 @@ impl Render for PlayerBar {
                             });
                         }))
                     })
+                    .child(self.airplay_button(cx))
                     .child(control("lyrics", "quote.bubble", 15., has_lyrics || open == Some(Panel::Lyrics), open == Some(Panel::Lyrics)).on_click(panel(Panel::Lyrics)))
                     .child(control("queue", "list.bullet", 15., true, open == Some(Panel::Queue)).on_click(panel(Panel::Queue)))
                     .child(control("mute", volume_icon, 14., true, false).on_click(on(Player::toggle_mute)))
                     .child(div().w(u(84.)).child(self.slider(Knob::Volume, volume, cx))),
             )
+            .into_any_element()
     }
 }

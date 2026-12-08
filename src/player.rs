@@ -53,9 +53,37 @@ pub struct Player {
     pub settings: Settings,
     /// The Web Audio graph exists only once MusicKit created its media element (first playback).
     eq_applied: bool,
+    /// Paused with the play button (so the stall watchdog leaves it alone).
+    paused_by_user: bool,
+    /// Where the sound goes when not to this PC's speakers.
+    pub airplay: Option<crate::airplay::Session>,
+    /// Receiver being connected to, and why the last attempt failed.
+    pub airplay_connecting: Option<String>,
+    pub airplay_error: Option<String>,
+    /// This PC's volume while the slider is the receiver's.
+    local_volume: Option<f32>,
+    /// AirPlay receivers on the network (searched for from the first look at the menu).
+    pub devices: Vec<crate::airplay::Device>,
+    searching: bool,
 }
 
 impl EventEmitter<PlayerEvent> for Player {}
+
+/// Where MusicKit's now playing song `id` is in our queue: searched in the window MusicKit holds.
+/// MusicKit sometimes plays a song under another id (an equivalent release); as it only holds our
+/// window, it is then still ours (unless a radio station plays: `current` None): the current
+/// song again (same title) or the next one. Missing it once used to stop playback.
+fn locate(queue: &[Track], window: (usize, usize), current: Option<usize>, id: &str, title: &str) -> Option<usize> {
+    let end = window.1.min(queue.len());
+    (window.0..end).find(|&i| queue[i].play_id() == id).or_else(|| {
+        let cur = current?;
+        let ix = if queue[cur].title == title { cur } else { cur + 1 };
+        (ix < end).then(|| {
+            eprintln!("player: {id} not in queue, taking it as {ix}");
+            ix
+        })
+    })
+}
 
 impl Player {
     pub fn new() -> Self {
@@ -77,6 +105,13 @@ impl Player {
             error: None,
             settings: Settings::load(),
             eq_applied: false,
+            paused_by_user: false,
+            airplay: None,
+            airplay_connecting: None,
+            airplay_error: None,
+            local_volume: None,
+            devices: Vec::new(),
+            searching: false,
         }
     }
 
@@ -116,13 +151,38 @@ impl Player {
                     self.eq_applied = true;
                     self.call("eq", &[json!(self.settings.active_eq())]);
                 }
-                // MusicKit only knows its small window; looping the whole queue is ours to do.
-                if matches!(self.state.as_str(), "completed" | "ended")
-                    && self.repeat == Repeat::All
-                    && self.index.is_some_and(|i| i + 1 >= self.queue.len())
-                    && !self.queue.is_empty()
-                {
-                    self.start_at(0, cx);
+                eprintln!("player: state {} at {:.0}/{:.0} s", self.state, self.time, self.duration);
+                // MusicKit only knows its small window: going on past it (should it ever run dry)
+                // and looping the whole queue are ours to do. Only at the natural end of a song,
+                // so a queue being replaced doesn't count.
+                let at_end = self.duration > 0.0 && self.time > self.duration - 5.0;
+                let last = self.index.is_some_and(|i| i + 1 >= self.queue.len());
+                if at_end && self.station.is_none() && (self.state == "completed" || (self.state == "ended" && last)) {
+                    match self.index {
+                        Some(i) if i + 1 < self.queue.len() => {
+                            eprintln!("player: MusicKit ran out at {i}, going on");
+                            self.start_at(i + 1, cx);
+                        }
+                        Some(_) if self.repeat == Repeat::All => self.start_at(0, cx),
+                        _ => {}
+                    }
+                }
+                // After a song ends MusicKit starts the next by itself, but it has been seen to
+                // just stop there (with the next songs queued). If it hasn't moved on a few
+                // seconds later, we do; never after a pause the user asked for.
+                if at_end && self.station.is_none() && !self.paused_by_user && matches!(self.state.as_str(), "ended" | "paused" | "stopped") {
+                    let at = self.index;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                        let _ = this.update(cx, |p, cx| match at {
+                            Some(i) if p.index == at && !p.paused_by_user && !p.is_playing() && i + 1 < p.queue.len() => {
+                                eprintln!("player: stuck after {i} ({}), going on", p.state);
+                                p.start_at(i + 1, cx);
+                            }
+                            _ => {}
+                        });
+                    })
+                    .detach();
                 }
             }
             Some("item") => {
@@ -130,8 +190,16 @@ impl Player {
                 eprintln!("player: item {:?} -> index {:?} window {:?} queue {}", e["id"], self.index, self.window, self.queue.len());
             }
             Some("time") => {
-                self.time = e["time"].as_f64().unwrap_or(0.0);
+                // Over AirPlay the receiver plays a little behind the page: show what is heard,
+                // so the lyrics stay in step.
+                let behind = if self.airplay.is_some() { crate::airplay::DELAY } else { 0.0 };
+                self.time = (e["time"].as_f64().unwrap_or(0.0) - behind).max(0.0);
                 self.duration = e["duration"].as_f64().unwrap_or(0.0);
+                if self.airplay.as_ref().is_some_and(|s| !s.alive()) {
+                    let name = self.airplay.as_ref().map(|s| s.device.name.clone()).unwrap_or_default();
+                    eprintln!("airplay: {name} went away");
+                    self.airplay_to(None, cx);
+                }
             }
             Some("started") => eprintln!("player: setQueue took {} ms", e["ms"]),
             // Debug builds only: lets tests drive the same code path as a click (window.ipc from DevTools).
@@ -143,6 +211,20 @@ impl Player {
             Some("error") => {
                 eprintln!("engine error: {}", s("message"));
                 self.error = Some(s("message"));
+                // A song that can't be played leaves MusicKit standing: skip it.
+                if s("message").starts_with("playback") {
+                    let at = self.index;
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(3)).await;
+                        let _ = this.update(cx, |p, cx| {
+                            if p.index == at && p.state != "playing" && p.station.is_none() && !p.paused_by_user {
+                                eprintln!("player: skipping a song that failed");
+                                p.next(cx);
+                            }
+                        });
+                    })
+                    .detach();
+                }
             }
             _ => {}
         }
@@ -152,8 +234,8 @@ impl Player {
     /// MusicKit moved to another song: find it in our queue and keep the window filled.
     fn on_item(&mut self, e: &Value) {
         let Some(id) = e["id"].as_str() else { return };
-        let (start, end) = self.window;
-        let Some(ix) = (start..end.min(self.queue.len())).find(|&i| self.queue[i].play_id() == id) else {
+        let current = self.index.filter(|_| self.station.is_none());
+        let Some(ix) = locate(&self.queue, self.window, current, id, e["title"].as_str().unwrap_or_default()) else {
             // Not ours: a radio station's song. Show what MusicKit reports.
             self.live = Some(Track {
                 id: id.into(),
@@ -163,12 +245,18 @@ impl Player {
                 album: e["album"].as_str().unwrap_or_default().into(),
                 duration_ms: e["durationMs"].as_u64().unwrap_or(0),
                 artwork: e["artwork"].as_str().map(Into::into),
+                // Radio songs have lyrics too.
+                lyrics: e["lyrics"].as_bool().unwrap_or(false),
                 ..Default::default()
             });
             return;
         };
         self.live = None;
         self.index = Some(ix);
+        if let Some(s) = &self.airplay {
+            let t = &self.queue[ix];
+            s.set_track(&t.title, &t.artist, &t.album);
+        }
         // Songs started from a card know no album yet; MusicKit does.
         let t = &mut self.queue[ix];
         if t.album.is_empty() {
@@ -231,6 +319,7 @@ impl Player {
     }
 
     fn start_at(&mut self, start: usize, cx: &mut Context<Self>) {
+        self.paused_by_user = false;
         let end = (start + 1 + AHEAD).min(self.queue.len());
         self.window = (start, end);
         self.index = Some(start);
@@ -275,6 +364,7 @@ impl Player {
         if self.current().is_none() {
             return;
         }
+        self.paused_by_user = self.is_playing();
         self.state = if self.is_playing() { "paused" } else { "playing" }.into();
         self.call("toggle", &[]);
         cx.notify();
@@ -398,9 +488,12 @@ impl Player {
     pub fn set_volume(&mut self, volume: f32, cx: &mut Context<Self>) {
         self.volume = volume.clamp(0.0, 1.0);
         self.muted_volume = None;
-        self.call("volume", &[json!(self.volume)]);
-        // Saved in steps, not on every pixel of a drag.
-        if (self.volume - self.settings.volume).abs() >= 0.05 || self.volume == 0.0 || self.volume == 1.0 {
+        match &self.airplay {
+            Some(s) => s.set_volume(self.volume),
+            None => self.call("volume", &[json!(self.volume)]),
+        }
+        // Saved in steps, not on every pixel of a drag (and not the receiver's).
+        if self.airplay.is_none() && ((self.volume - self.settings.volume).abs() >= 0.05 || self.volume == 0.0 || self.volume == 1.0) {
             self.settings.volume = self.volume;
             self.settings.save();
         }
@@ -464,6 +557,7 @@ impl Player {
 
     /// Sign out of the Apple Account: playback stops, the stored login and cookies go.
     pub fn logout(&mut self, cx: &mut Context<Self>) {
+        self.airplay_to(None, cx);
         self.call("logout", &[]);
         if let Some(engine) = &self.engine {
             engine.clear_data();
@@ -480,9 +574,106 @@ impl Player {
         cx.notify();
     }
 
+    /// Start looking for AirPlay receivers (on first opening the menu: the search makes Windows
+    /// ask once whether the app may use the network).
+    pub fn search_devices(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.searching, true) {
+            return;
+        }
+        match crate::airplay::discover() {
+            Ok(mut found) => {
+                cx.spawn(async move |this, cx| {
+                    while let Some(list) = found.next().await {
+                        if this.update(cx, |p, cx| {
+                            p.devices = list;
+                            cx.notify();
+                        })
+                        .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(err) => eprintln!("airplay: search failed: {err:#}"),
+        }
+    }
+
+    /// Play on an AirPlay receiver, or back on this PC (None).
+    pub fn airplay_to(&mut self, device: Option<crate::airplay::Device>, cx: &mut Context<Self>) {
+        let Some(device) = device else {
+            self.airplay_connecting = None;
+            if self.airplay.take().is_some() {
+                self.volume = self.local_volume.take().unwrap_or(self.volume);
+                self.call("airplay", &[json!(false)]);
+                self.call("volume", &[json!(self.volume)]);
+            }
+            return cx.notify();
+        };
+        if self.airplay.as_ref().is_some_and(|s| s.device == device) {
+            return;
+        }
+        self.airplay_connecting = Some(device.name.clone());
+        self.airplay_error = None;
+        cx.notify();
+        let name = device.name.clone();
+        let connect = cx.background_executor().spawn(async move { crate::airplay::Session::connect(device) });
+        cx.spawn(async move |this, cx| {
+            let result = connect.await;
+            let _ = this.update(cx, |p, cx| {
+                if p.airplay_connecting.as_deref() != Some(name.as_str()) {
+                    return; // chose something else meanwhile
+                }
+                p.airplay_connecting = None;
+                match result {
+                    Ok(session) => {
+                        // Never start a speaker in the next room at full blast: at most 40 %.
+                        if p.airplay.is_none() {
+                            p.local_volume = Some(p.volume);
+                        }
+                        p.volume = p.volume.min(0.4);
+                        session.set_volume(p.volume);
+                        if let Some(t) = p.current() {
+                            session.set_track(&t.title, &t.artist, &t.album);
+                        }
+                        session.take_audio();
+                        p.airplay = Some(session);
+                        p.call("airplay", &[json!(true)]);
+                    }
+                    Err(err) => {
+                        eprintln!("airplay: {name}: {err:#}");
+                        p.airplay_error = Some(crate::i18n::trf("Verbindung mit {} fehlgeschlagen", &name));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn call(&self, method: &str, args: &[Value]) {
         if let Some(engine) = &self.engine {
             engine.call(method, args);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Track, locate};
+
+    #[test]
+    fn finds_songs_even_under_another_id() {
+        let t = |id: &str, title: &str| Track { id: id.into(), catalog_id: Some(id.into()), title: title.into(), ..Default::default() };
+        let queue = vec![t("1", "A"), t("2", "B"), t("3", "C"), t("4", "D")];
+        assert_eq!(locate(&queue, (0, 3), Some(0), "2", "B"), Some(1));
+        // An equivalent release of the next song: still the next one.
+        assert_eq!(locate(&queue, (0, 3), Some(1), "99", "C"), Some(2));
+        // The current song reported again under another id stays current.
+        assert_eq!(locate(&queue, (0, 3), Some(1), "98", "B"), Some(1));
+        // Past what MusicKit holds, or a radio station playing: not ours.
+        assert_eq!(locate(&queue, (0, 3), Some(2), "97", "X"), None);
+        assert_eq!(locate(&queue, (0, 3), None, "97", "X"), None);
     }
 }
