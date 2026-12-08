@@ -736,22 +736,25 @@ impl AppView {
     /// Right-click menu of Songs, Albums and Artists: the library's songs in that order.
     fn library_menu(&self, order: SortKey) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
         let (library, player) = (self.library.clone(), self.player.clone());
-        move |menu, _, cx| {
-            let songs = match library.read(cx).page("lib:songs").as_deref() {
-                Some(Page::Tracks(t)) if !t.is_empty() => Some(crate::pages::arrange(&Arc::new(t.clone()), (order, false))),
-                _ => None,
+        move |menu, _, _| {
+            // The songs may not be loaded yet (Songs never opened): fetched on click.
+            let play = |shuffle: bool| {
+                let (library, player) = (library.clone(), player.clone());
+                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                    let task = library.update(cx, |l, cx| l.library_songs(cx));
+                    let player = player.clone();
+                    cx.spawn(async move |cx| {
+                        if let Some(songs) = task.await.filter(|s| !s.is_empty()) {
+                            cx.update(|cx| {
+                                player.update(cx, |p, cx| if shuffle { p.play_shuffled(songs, cx) } else { p.play(crate::pages::arrange(&songs, (order, false)), 0, cx) })
+                            });
+                        }
+                    })
+                    .detach();
+                }
             };
-            let (p1, p2, s1, s2) = (player.clone(), player.clone(), songs.clone(), songs.clone());
-            menu.item(menu_item(tr("Wiedergabe"), "play").disabled(songs.is_none()).on_click(move |_, _, cx| {
-                if let Some(s) = s1.clone() {
-                    p1.update(cx, |p, cx| p.play(s, 0, cx));
-                }
-            }))
-            .item(menu_item(tr("Zufällige Wiedergabe"), "shuffle").disabled(songs.is_none()).on_click(move |_, _, cx| {
-                if let Some(s) = s2.clone() {
-                    p2.update(cx, |p, cx| p.play_shuffled(s, cx));
-                }
-            }))
+            menu.item(menu_item(tr("Wiedergabe"), "play").on_click(play(false)))
+                .item(menu_item(tr("Zufällige Wiedergabe"), "shuffle").on_click(play(true)))
         }
     }
 

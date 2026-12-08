@@ -521,6 +521,20 @@ impl Library {
     }
 
     /// Songs of a collection, from memory/disk if known, else fetched (for "Play" on a card).
+    /// All songs of the library (the Songs page's list): from memory, from disk, or from Apple.
+    pub fn library_songs(&mut self, cx: &mut Context<Self>) -> Task<Option<Arc<Vec<Track>>>> {
+        // Reads the disk copy at once when there is one (and refreshes it).
+        self.load("lib:songs", cx);
+        if let Some(Page::Tracks(t)) = self.page("lib:songs").as_deref() {
+            return Task::ready(Some(Arc::new(t.clone())));
+        }
+        let Some(api) = self.api.clone() else { return Task::ready(None) };
+        cx.spawn(async move |_, _| match fetch_page(&api, "lib:songs").await.ok()? {
+            Page::Tracks(t) => Some(Arc::new(t)),
+            _ => None,
+        })
+    }
+
     pub fn tracks_of(&mut self, item: &Item, cx: &mut Context<Self>) -> Task<Option<Arc<Vec<Track>>>> {
         self.remember(item);
         if let Some(t) = self.tracks(&item.id) {
