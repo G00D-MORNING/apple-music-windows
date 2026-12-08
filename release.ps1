@@ -19,5 +19,8 @@ Copy-Item 'installer\Install.ps1', 'installer\Install.cmd' $stage
 $zip = 'target\dist\Apple-Music-for-Windows.zip'
 Compress-Archive -Path $stage -DestinationPath $zip
 
-gh release create "v$Version" $zip --title "Apple Music for Windows $Version" --notes $Notes
+# Through a file: Windows PowerShell splits a --notes argument at its double quotes.
+$notesFile = Join-Path $PSScriptRoot 'target\dist\notes.md'
+[IO.File]::WriteAllText($notesFile, $Notes)
+gh release create "v$Version" $zip --title "Apple Music for Windows $Version" --notes-file $notesFile
 if ($LASTEXITCODE -ne 0) { throw "publishing the release failed" }
