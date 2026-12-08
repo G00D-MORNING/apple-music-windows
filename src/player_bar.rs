@@ -297,6 +297,8 @@ impl PlayerBar {
             .child(
                 div()
                     .id("art")
+                    .group("pill-art")
+                    .relative()
                     // Opens the full screen player, like clicking the Mac app's artwork.
                     .cursor_pointer()
                     .on_click(move |_, window, cx| _ = app.update(cx, |a, cx| a.set_full(true, window, cx)))
@@ -308,7 +310,21 @@ impl PlayerBar {
                     .map(|d| match art {
                         Some(a) => d.child(crate::ui::art(a, 5.)),
                         None => d.flex().items_center().justify_center().text_color(color::text3()).child(icon("music.note", 15.)),
-                    }),
+                    })
+                    // The web player's hint on hover: this opens big.
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(black().opacity(0.45))
+                            .text_color(white())
+                            .invisible()
+                            .group_hover("pill-art", |s| s.visible())
+                            .child(icon("arrow.up.left.and.arrow.down.right", 13.)),
+                    ),
             )
             .child(
                 v_flex()
@@ -444,11 +460,17 @@ impl PlayerBar {
         let (time, duration, volume) = (player.time, player.duration, player.volume);
         let (shuffled, repeat, live, in_queue) = (player.shuffled(), player.repeat, player.station.is_some(), player.index.is_some());
         let favourite = self.library.read(cx).is_favourite(&t);
+        // The album's animated cover, when it has one (loaded with the lyrics, see load_lyrics).
+        let motion = t.catalog_id.as_ref().filter(|_| player.settings.motion).and_then(|id| match self.library.read(cx).page(&format!("songalbum:{id}")).as_deref() {
+            Some(crate::library::Page::Items(albums)) => albums.first().and_then(|a| a.motion.clone()),
+            _ => None,
+        });
         // Design units: the window in px over the UI zoom.
         let zoom = f32::from(window.rem_size()) / 16.;
         let vp = window.viewport_size();
         let side = (f32::from(vp.height) * 0.46).min(f32::from(vp.width) * 0.3).min(600.) / zoom;
         let art = t.artwork.as_deref().and_then(|a| images::image(a, side as u32, cx));
+        let motion = motion.map(|url| crate::motion::live(format!("full-{url}").into(), &url, side * zoom * window.scale_factor(), 12., cx));
         let entity = self.player.clone();
         let on = |f: fn(&mut Player, &mut Context<Player>)| {
             let entity = entity.clone();
@@ -460,6 +482,7 @@ impl PlayerBar {
             .gap(u(14.))
             .child(
                 div()
+                    .relative()
                     .size(u(side))
                     .flex_none()
                     .rounded(u(12.))
@@ -468,7 +491,8 @@ impl PlayerBar {
                     .map(|d| match art {
                         Some(a) => d.child(crate::ui::art(a, 12.)),
                         None => d.flex().items_center().justify_center().text_color(color::text3()).child(icon("music.note", side * 0.3)),
-                    }),
+                    })
+                    .when_some(motion, |d, m| d.child(div().absolute().inset_0().child(m))),
             )
             .child(
                 v_flex()
@@ -542,7 +566,7 @@ impl PlayerBar {
                     .size(u(34.))
                     .rounded_full()
                     .text_color(if active { color::accent() } else { color::text() })
-                    .child(icon("airplayaudio", 15.)),
+                    .child(icon("airplayaudio", 13.5)),
             )
             .content(move |_, _, cx| {
                 let popover = cx.entity();

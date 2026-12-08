@@ -38,14 +38,16 @@ impl AppView {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        // Over the page, which runs on underneath: see-through like the pill.
         let el = div()
-            .relative()
-            .h_full()
-            .flex_none()
+            .absolute()
+            .top_0()
+            .right_0()
+            .bottom_0()
             .w(u(w))
             .overflow_hidden()
-            // The pill's translucent shade, so panel and pill read as one set.
-            .bg(self.tint(cx).pill)
+            .occlude()
+            .bg(self.tint(cx).pill.opacity(0.9))
             .border_l_1()
             .border_color(color::stroke())
             // Fixed width inside, so the content slides instead of squeezing.
@@ -159,7 +161,7 @@ impl AppView {
         }
     }
 
-    fn queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn queue(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let player = self.player.read(cx);
         let upcoming: Vec<_> = player.upcoming().iter().take(200).cloned().collect();
         let history: Vec<_> = player.history().iter().rev().take(30).cloned().collect();

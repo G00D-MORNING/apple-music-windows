@@ -65,7 +65,7 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
             let w = g.item(list_cols);
             let all = Arc::new(s.tracks.clone());
             let cols = song_columns(&all, 4, w, |t| t.artist.clone(), ctx, cx);
-            scroller(key, state, 110., cols)
+            scroller(key, state, 110., ctx.inset, cols)
         }
         ShelfStyle::Episodes => {
             let w = g.item(list_cols);
@@ -82,7 +82,7 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
                         .into_any_element()
                 })
                 .collect();
-            scroller(key, state, 108., cols)
+            scroller(key, state, 108., ctx.inset, cols)
         }
         ShelfStyle::Top => top_grid(&s.items, ctx, cx),
         style => {
@@ -132,7 +132,7 @@ pub fn shelf(i: usize, s: &Shelf, ctx: &Ctx, window: &mut Window, cx: &mut App) 
                     })
                     .collect()
             };
-            scroller(key, state, art_h / 2., cards)
+            scroller(key, state, art_h / 2., ctx.inset, cards)
         }
     };
     v_flex().flex_none().child(section_title(&trs(&s.title))).child(body).into_any_element()
@@ -158,7 +158,8 @@ impl Render for NoDragImage {
 }
 
 /// Horizontal row: arrow buttons on hover, drag with the mouse; the wheel keeps scrolling the page.
-fn scroller(key: SharedString, state: RowState, arrow_center: f32, children: Vec<AnyElement>) -> AnyElement {
+/// It runs on under the see-through side panel (`inset` wide); its end and arrow stay clear of it.
+fn scroller(key: SharedString, state: RowState, arrow_center: f32, inset: f32, children: Vec<AnyElement>) -> AnyElement {
     let group = SharedString::from(format!("{key}-group"));
     let (offset, max) = (state.scroll.offset().x, state.scroll.max_offset().x);
     let arrow = |id: &'static str, symbol: &'static str, dir: f32| {
@@ -198,7 +199,8 @@ fn scroller(key: SharedString, state: RowState, arrow_center: f32, children: Vec
             h_flex()
                 .id(key.clone())
                 .items_start()
-                .px(u(GUTTER))
+                .pl(u(GUTTER))
+                .pr(u(GUTTER + inset))
                 .gap(u(crate::ui::GAP))
                 .overflow_x_scroll()
                 // A vertical wheel must scroll the page, not this row.
@@ -219,7 +221,7 @@ fn scroller(key: SharedString, state: RowState, arrow_center: f32, children: Vec
                 .children(children),
         )
         .when(offset < px(0.), |d| d.child(arrow("left", "chevron.left", -1.).left(u(14.))))
-        .when(max > px(0.) && offset > -max + px(1.), |d| d.child(arrow("right", "chevron.right", 1.).right(u(14.))))
+        .when(max > px(0.) && offset > -max + px(1.), |d| d.child(arrow("right", "chevron.right", 1.).right(u(14. + inset))))
         .into_any_element()
 }
 

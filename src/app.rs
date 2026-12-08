@@ -7,7 +7,7 @@ use futures::StreamExt as _;
 
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -21,7 +21,7 @@ use crate::{
     player_bar::{Panel, Panels, PlayerBar},
     settings::Settings,
     token,
-    ui::{u, Tint, caption_buttons, color, h_flex, hex, icon, rim_button, round_button, v_flex},
+    ui::{u, Tint, caption_buttons, color, h_flex, hex, icon, menu_item, rim_button, round_button, v_flex},
 };
 
 actions!(amr, [TogglePlay, NextTrack, PreviousTrack, VolumeUp, VolumeDown, FocusSearch, GoBack, FullPlayer]);
@@ -148,8 +148,8 @@ pub struct AppView {
     /// The full screen player is open; its controls are a second, larger player bar.
     pub(crate) full: bool,
     pub(crate) full_bar: Entity<PlayerBar>,
-    /// Lyrics beside the artwork in the full screen player.
-    pub(crate) full_lyrics: bool,
+    /// Lyrics or Up Next beside the artwork in the full screen player.
+    pub(crate) full_side: Option<Panel>,
     images: Entity<images::Images>,
     pub(crate) route: Route,
     history: Vec<Route>,
@@ -185,6 +185,8 @@ pub struct AppView {
     pub(crate) list: ListState,
     pub(crate) list_key: (String, usize),
     pub(crate) lyrics_scroll: ScrollHandle,
+    /// The library song lists (Songs, Music Videos), for their scrollbar.
+    pub(crate) songs_scroll: UniformListScrollHandle,
     /// Lyrics line shown as current, the glide to it (start offset, start time), and when the
     /// list was last scrolled by hand.
     pub(crate) lyrics_line: Option<usize>,
@@ -309,6 +311,9 @@ impl AppView {
                     });
                 }
                 // Full screen player without making the window full screen (tests run windowed).
+                if v["fullside"].is_string() {
+                    this.full_side = match v["fullside"].as_str() { Some("queue") => Some(Panel::Queue), Some("lyrics") => Some(Panel::Lyrics), _ => None };
+                }
                 if v["full"].is_boolean() {
                     this.full = v["full"] == true;
                     this.load_lyrics(cx);
@@ -398,7 +403,7 @@ impl AppView {
             bar,
             full: false,
             full_bar,
-            full_lyrics: true,
+            full_side: Some(Panel::Lyrics),
             images: cx.new(|_| images::Images::new()),
             route: Route::Home,
             history: Vec::new(),
@@ -422,6 +427,7 @@ impl AppView {
             list: ListState::new(0, ListAlignment::Top, px(800.)),
             list_key: (String::new(), 0),
             lyrics_scroll: ScrollHandle::new(),
+            songs_scroll: UniformListScrollHandle::new(),
             lyrics_line: None,
             lyrics_glide: None,
             lyrics_scrolled: None,
@@ -637,8 +643,15 @@ impl AppView {
         }
     }
 
+    /// The current song's lyrics, when shown (and in the full screen player its album, for the
+    /// animated cover).
     pub(crate) fn load_lyrics(&mut self, cx: &mut Context<Self>) {
-        if self.panels.read(cx).open != Some(Panel::Lyrics) && !(self.full && self.full_lyrics) {
+        if self.full
+            && let Some(id) = self.player.read(cx).current().and_then(|t| t.catalog_id.clone())
+        {
+            self.library.update(cx, |lib, cx| lib.load(&format!("songalbum:{id}"), cx));
+        }
+        if self.panels.read(cx).open != Some(Panel::Lyrics) && !(self.full && self.full_side == Some(Panel::Lyrics)) {
             return;
         }
         // Songs Apple has no lyrics for don't ask (the button is off for them).
@@ -692,7 +705,7 @@ impl AppView {
     }
 
     /// Pinned item: its artwork, like the web player's tr("Angepinnt").
-    fn pin_row(&self, id: impl Into<ElementId>, item: &Item, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn pin_row(&self, id: impl Into<ElementId>, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let art = item.artwork.as_deref().and_then(|a| images::image(a, 20, cx));
         let round = item.kind == Kind::Artist;
         let leading = div()
@@ -705,12 +718,41 @@ impl AppView {
             Kind::Artist => Route::Artist(item.catalog_id.clone().unwrap_or_else(|| item.id.clone())),
             _ => Route::Collection(item.id.clone()),
         };
+        let menu = self.item_menu(item, cx);
         if item.kind != Kind::Song {
-            return self.nav_row(id, route, leading, item.name.clone().into(), true, cx);
+            return self.nav_row(id, route, leading, item.name.clone().into(), true, cx).context_menu(menu).into_any_element();
         }
         // A pinned song has no page: clicking it plays it.
         let it = item.clone();
-        self.row(id, false, leading, item.name.clone().into(), true).on_click(cx.listener(move |this, _, _, cx| this.open_item(&it, cx)))
+        self.row(id, false, leading, item.name.clone().into(), true).on_click(cx.listener(move |this, _, _, cx| this.open_item(&it, cx))).context_menu(menu).into_any_element()
+    }
+
+    /// Right-click menu of a sidebar playlist or pin: the same as its card's.
+    fn item_menu(&self, item: &Item, cx: &mut Context<Self>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let (item, ctx) = (item.clone(), self.ctx_simple(cx));
+        move |menu, window, cx| crate::pages::card_menu(menu, &item, &ctx, window, cx)
+    }
+
+    /// Right-click menu of Songs, Albums and Artists: the library's songs in that order.
+    fn library_menu(&self, order: SortKey) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+        let (library, player) = (self.library.clone(), self.player.clone());
+        move |menu, _, cx| {
+            let songs = match library.read(cx).page("lib:songs").as_deref() {
+                Some(Page::Tracks(t)) if !t.is_empty() => Some(crate::pages::arrange(&Arc::new(t.clone()), (order, false))),
+                _ => None,
+            };
+            let (p1, p2, s1, s2) = (player.clone(), player.clone(), songs.clone(), songs.clone());
+            menu.item(menu_item(tr("Wiedergabe"), "play").disabled(songs.is_none()).on_click(move |_, _, cx| {
+                if let Some(s) = s1.clone() {
+                    p1.update(cx, |p, cx| p.play(s, 0, cx));
+                }
+            }))
+            .item(menu_item(tr("Zufällige Wiedergabe"), "shuffle").disabled(songs.is_none()).on_click(move |_, _, cx| {
+                if let Some(s) = s2.clone() {
+                    p2.update(cx, |p, cx| p.play_shuffled(s, cx));
+                }
+            }))
+        }
     }
 
     fn sidebar(&self, tint: Tint, cx: &mut Context<Self>) -> impl IntoElement {
@@ -731,29 +773,14 @@ impl AppView {
         }
         let mut playlist_rows = Vec::new();
         for (i, item) in playlists.iter().enumerate() {
-            let (lib, player, it) = (self.library.clone(), self.player.clone(), item.clone());
             let leading = icon("music.note.list", 15.).text_color(color::accent()).into_any_element();
-            playlist_rows.push(self.nav_row(("pl", i), Route::Collection(item.id.clone()), leading, item.name.clone().into(), false, cx).context_menu(move |menu, _, cx| {
-                let tracks = lib.read(cx).tracks(&it.id);
-                let (p1, p2, t1, t2) = (player.clone(), player.clone(), tracks.clone(), tracks);
-                let menu = menu
-                    .item(PopupMenuItem::new(tr("Wiedergabe")).disabled(t1.is_none()).on_click(move |_, _, cx| {
-                        if let Some(t) = t1.clone() {
-                            p1.update(cx, |p, cx| p.play(t, 0, cx));
-                        }
-                    }))
-                    .item(PopupMenuItem::new(tr("Zufällige Wiedergabe")).disabled(t2.is_none()).on_click(move |_, _, cx| {
-                        if let Some(t) = t2.clone() {
-                            p2.update(cx, |p, cx| p.play_shuffled(t, cx));
-                        }
-                    }));
-                let menu = crate::pages::pin_entry(menu.separator(), &it, &lib, cx);
-                if it.can_edit { crate::pages::playlist_edit_items(menu.separator(), &it, &lib) } else { menu }
-            }));
+            let menu = self.item_menu(item, cx);
+            playlist_rows.push(self.nav_row(("pl", i), Route::Collection(item.id.clone()), leading, item.name.clone().into(), false, cx).context_menu(menu));
         }
         let fav_row = favourites.map(|f| {
             let leading = icon("star", 15.).text_color(color::accent()).into_any_element();
-            self.nav_row("fav", Route::Collection(f.id.clone()), leading, f.name.clone().into(), false, cx)
+            let menu = self.item_menu(&f, cx);
+            self.nav_row("fav", Route::Collection(f.id.clone()), leading, f.name.clone().into(), false, cx).context_menu(menu)
         });
         let avatar = profile.artwork.as_deref().and_then(|a| images::image(a, 26, cx));
 
@@ -811,9 +838,9 @@ impl AppView {
                     )
                     .children(pin_rows)
                     .child(self.nav("n-recent", Route::RecentlyAdded, "clock", tr("Zuletzt hinzugefügt"), cx))
-                    .child(self.nav("n-artists", Route::Artists, "music.mic", tr("Künstler"), cx))
-                    .child(self.nav("n-albums", Route::Albums, "square.stack", tr("Alben"), cx))
-                    .child(self.nav("n-songs", Route::Songs, "music.note", tr("Titel"), cx))
+                    .child(self.nav("n-artists", Route::Artists, "music.mic", tr("Künstler"), cx).context_menu(self.library_menu(SortKey::Artist)))
+                    .child(self.nav("n-albums", Route::Albums, "square.stack", tr("Alben"), cx).context_menu(self.library_menu(SortKey::Album)))
+                    .child(self.nav("n-songs", Route::Songs, "music.note", tr("Titel"), cx).context_menu(self.library_menu(SortKey::Title)))
                     .child(self.nav("n-videos", Route::MusicVideos, "tv", tr("Musikvideos"), cx))
                     .child(self.nav("n-foryou", Route::MadeForYou, "person.crop.square", tr("Für dich zusammengestellt"), cx))
                     .child(
@@ -900,6 +927,7 @@ impl AppView {
             div()
                 .absolute()
                 .inset_0()
+                .right(u(self.panel_inset(cx)))
                 .bg(black())
                 .occlude()
                 .child(
@@ -1106,7 +1134,7 @@ impl AppView {
             .absolute()
             .top_0()
             .left_0()
-            .right(u(if panel_open { 0. } else { CAPTION_W }))
+            .right(u(if panel_open { self.panel_inset(cx) } else { CAPTION_W }))
             .h(u(crate::pages::TOP))
             .child(
                 h_flex()
@@ -1328,8 +1356,11 @@ impl Render for AppView {
                 linear_color_stop(tint.main.opacity(0.), 1.),
             ))
         });
+        // The side panel lies over the page: lists keep clear of it, shelves run on under it.
+        let clear = matches!(self.route, Route::Collection(_) | Route::Songs | Route::MusicVideos | Route::Artists);
+        let inset = self.panel_inset(cx);
         // New pages fade in instead of popping.
-        let content = div().size_full().child(content);
+        let content = div().size_full().when(clear, |d| d.pr(u(inset))).child(content);
         let content = if animate {
             content
                 .with_animation(("page", self.page_anim), Animation::new(Duration::from_millis(260)).with_easing(ease_out_quint()), |d, t| d.opacity(0.25 + 0.75 * t))

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -38,6 +39,8 @@ pub struct Ctx {
     pub playlist: Option<String>,
     pub sort: (SortKey, bool),
     pub grid: Grid,
+    /// Width of the side panel the page runs on under (0 when closed).
+    pub inset: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -96,9 +99,14 @@ impl AppView {
     /// Shelf grid for the space the page has (window minus sidebar and side panel).
     pub(crate) fn grid(&self, window: &Window, cx: &App) -> Grid {
         let s = &self.player.read(cx).settings;
-        let panel = if self.panels.read(cx).open.is_some() { s.panel_width } else { 0. };
+        let panel = self.panel_inset(cx);
         // Window pixels to design units (the UI zoom), minus sidebar, panel and gutters.
         Grid::new(f32::from(window.viewport_size().width) / s.zoom - SIDEBAR_W - panel - 2. * GUTTER)
+    }
+
+    /// Width of the open side panel, which lies over the page's right side (0 when closed).
+    pub(crate) fn panel_inset(&self, cx: &App) -> f32 {
+        if self.panels.read(cx).open.is_some() { self.player.read(cx).settings.panel_width } else { 0. }
     }
 
     fn ctx(&self, window: &Window, cx: &mut Context<Self>) -> Ctx {
@@ -205,7 +213,7 @@ impl AppView {
         let now = self.now.0.clone();
         let failed = self.library.read(cx).failed(id);
         let retry_id = id.to_string();
-        list(self.list.clone(), move |ix, window, cx| {
+        let list = list(self.list.clone(), move |ix, window, cx| {
             if ix == 0 {
                 return header.render(mode, &ctx).into_any_element();
             }
@@ -228,8 +236,9 @@ impl AppView {
                 None => div().h(u(BOTTOM)).into_any_element(),
             }
         })
-        .size_full()
-        .into_any_element()
+        .size_full();
+        // A thumb to drag through long albums and playlists.
+        div().relative().size_full().child(list).vertical_scrollbar(&self.list).into_any_element()
     }
 
     pub(crate) fn sync_list(&mut self, key: &str, count: usize) {
@@ -300,17 +309,25 @@ impl AppView {
             .pt(u(TOP))
             .child(column_header(RowMode::Library, &ctx))
             .child(
-                uniform_list(SharedString::from(format!("{key}-{}", self.page_gen)), count, move |range, window, cx| {
-                    range
-                        .filter_map(|i| tracks.get(i).map(|t| (i, t)))
-                        .map(|(i, t)| {
-                            let playing = now.as_deref() == Some(t.play_id());
-                            track_row(i, t, RowMode::Library, playing, tracks.clone(), &ctx, window, cx).into_any_element()
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        uniform_list(SharedString::from(format!("{key}-{}", self.page_gen)), count, move |range, window, cx| {
+                            range
+                                .filter_map(|i| tracks.get(i).map(|t| (i, t)))
+                                .map(|(i, t)| {
+                                    let playing = now.as_deref() == Some(t.play_id());
+                                    track_row(i, t, RowMode::Library, playing, tracks.clone(), &ctx, window, cx).into_any_element()
+                                })
+                                .collect()
                         })
-                        .collect()
-                })
-                .flex_1()
-                .pb(u(BOTTOM)),
+                        .track_scroll(&self.songs_scroll)
+                        .size_full()
+                        .pb(u(BOTTOM)),
+                    )
+                    .vertical_scrollbar(&self.songs_scroll),
             )
             .into_any_element()
     }
@@ -324,6 +341,7 @@ impl AppView {
             playlist: None,
             sort: self.sort,
             grid: Grid::new(800.),
+            inset: self.panel_inset(cx),
         }
     }
 
@@ -590,6 +608,7 @@ impl AppView {
         let (lib, catalog) = (self.library.clone(), id.to_string());
         let starred = self.library.read(cx).is_starred(id);
         let info = a.clone();
+        let inset = self.panel_inset(cx);
 
         v_flex()
             .id(SharedString::from(format!("artist-{id}-{}", self.page_gen)))
@@ -613,7 +632,8 @@ impl AppView {
                         v_flex()
                             .absolute()
                             .left_0()
-                            .right_0()
+                            // Centered over the part the side panel leaves visible.
+                            .right(u(inset))
                             .bottom(u(24.))
                             .items_center()
                             .gap(u(14.))

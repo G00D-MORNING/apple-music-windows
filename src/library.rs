@@ -169,7 +169,7 @@ impl Library {
         }
         api.lang = lang;
         self.fresh.clear();
-        let keys: Vec<String> = self.pages.keys().filter(|k| !k.contains("search:") && !k.starts_with("lyrics:")).cloned().collect();
+        let keys: Vec<String> = self.pages.keys().filter(|k| !k.contains("search:") && !k.starts_with("lyrics:") && !k.starts_with("songalbum:")).cloned().collect();
         for key in keys {
             self.load(&key, cx);
         }
@@ -871,6 +871,8 @@ async fn fetch_page(api: &Api, key: &str) -> Result<Page> {
             list.sort_by(|a, b| b.date.cmp(&a.date));
             Page::Items(list)
         }
+        // A song's album, for its animated cover in the full screen player.
+        "songalbum" => Page::Items(items(&data(&api.get(&api.catalog(&format!("/songs/{arg}/albums?extend=editorialVideo"))).await?))),
         "lyrics" => {
             let v = match api.get(&api.catalog(&format!("/songs/{arg}/syllable-lyrics"))).await {
                 Ok(v) => v,

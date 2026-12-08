@@ -50,6 +50,7 @@ const SYMBOLS: &[(&str, u32)] = &[
     ("chevron.left", 0x100189),
     ("chevron.right", 0x10018a),
     ("chevron.down", 0x100188),
+    ("arrow.up.left.and.arrow.down.right", 0x10014a),
     ("arrow.down.circle", 0x100078),
     ("heart", 0x1002b4),
     ("heart.fill", 0x1002b5),
