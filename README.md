@@ -20,6 +20,15 @@
 
 <br>
 
+<h1 align="center">Lean back.</h1>
+<p align="center">
+  The full screen player gives the artwork, the controls and the lyrics the whole screen,<br>
+  on a soft glow in the colors of the cover. Press F11 or click the artwork.
+</p>
+<p align="center"><img src="docs/images/fullscreen.jpg" alt="Full screen player with time-synced lyrics" width="100%"></p>
+
+<br>
+
 <h1 align="center">Every album.<br>The way it was meant to be seen.</h1>
 <p align="center">
   Editorial notes, genre and year, explicit badges and the full track list.<br>
@@ -127,6 +136,20 @@
       Scale the whole interface from 70 % to 125 %.
     </td>
   </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <h3>AirPlay</h3>
+      Send your music to AirPlay speakers like Sonos, right from the player.
+    </td>
+    <td width="33%" valign="top">
+      <h3>Full screen player</h3>
+      F11 or a click on the artwork. Esc takes you back.
+    </td>
+    <td width="33%" valign="top">
+      <h3>Quick start</h3>
+      Your library shows up while the player is still warming up.
+    </td>
+  </tr>
 </table>
 
 <p align="center"><img src="docs/images/settings.jpg" alt="Settings" width="100%"></p>
@@ -187,6 +210,7 @@ Expand-Archive Apple-Music-for-Windows.zip -DestinationPath .; & ".\Apple Music\
 | **Subscription** | An active Apple Music subscription |
 | **Runtime** | Microsoft Edge WebView2 (built into Windows 11 and current Windows 10) |
 | **Audio** | Up to 256 kbit/s AAC, 10-band equalizer with 28 presets |
+| **AirPlay** | AirPlay speakers that need no pairing, such as Sonos (not HomePod or Apple TV) |
 | **Languages** | English, German, Spanish, French, Chinese (Simplified) |
 | **Memory** | Around 300 MB while playing |
 

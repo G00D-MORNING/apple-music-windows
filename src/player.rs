@@ -208,6 +208,20 @@ impl Player {
                 let tracks: Vec<Track> = serde_json::from_value(e["tracks"].clone()).unwrap_or_default();
                 if e["shuffle"] == true { self.play_shuffled(Arc::new(tracks), cx) } else { self.play(Arc::new(tracks), 0, cx) }
             }
+            // A song shown as paused at `time` without streaming it (screenshots while another
+            // device of the account plays: a second stream would stop that one).
+            Some("debugShow") if cfg!(debug_assertions) => {
+                self.queue = serde_json::from_value(e["tracks"].clone()).unwrap_or_default();
+                if let Some(t) = self.queue.first() {
+                    self.duration = t.duration_ms as f64 / 1000.0;
+                    self.time = e["time"].as_f64().unwrap_or(0.0);
+                    self.index = Some(0);
+                    self.window = (0, 1);
+                    self.live = None;
+                    self.station = None;
+                    self.state = "paused".into();
+                }
+            }
             Some("error") => {
                 eprintln!("engine error: {}", s("message"));
                 self.error = Some(s("message"));

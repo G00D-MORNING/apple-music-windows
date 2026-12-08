@@ -19,7 +19,7 @@ impl AppView {
         let track = player.current().cloned();
         let background = track.as_ref().and_then(|t| t.artwork.as_deref()).and_then(|a| images::blurred(a, cx));
         let has_lyrics = track.as_ref().is_some_and(|t| t.lyrics && t.catalog_id.is_some());
-        let lyrics = (self.full_lyrics && has_lyrics).then(|| self.lyrics(animate, 34., window, cx));
+        let lyrics = (self.full_lyrics && has_lyrics).then(|| self.lyrics(animate, 34., 120., window, cx));
         let close = cx.listener(|this, _, window, cx| this.set_full(false, window, cx));
         let toggle_lyrics = cx.listener(|this, _, _, cx| {
             this.full_lyrics = !this.full_lyrics;
@@ -43,7 +43,7 @@ impl AppView {
                     .px(u(72.))
                     .gap(u(64.))
                     .child(div().flex_1().h_full().flex().items_center().justify_center().child(self.full_bar.clone()))
-                    .when_some(lyrics, |d, l| d.child(div().flex_1().h_full().pt(u(120.)).child(l))),
+                    .when_some(lyrics, |d, l| d.child(div().flex_1().h_full().child(l))),
             )
             .child(
                 h_flex()

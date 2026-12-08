@@ -21,7 +21,7 @@ impl AppView {
     /// The panel slides in and out (`closing`), and its left edge can be dragged to resize it.
     pub(crate) fn panel(&mut self, panel: Panel, closing: bool, anim: usize, animate: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let body = match panel {
-            Panel::Lyrics => self.lyrics(animate, 22., window, cx),
+            Panel::Lyrics => self.lyrics(animate, 22., 0., window, cx),
             Panel::Queue => self.queue(cx),
         };
         let w = self.player.read(cx).settings.panel_width;
@@ -69,7 +69,8 @@ impl AppView {
     }
 
     /// Time-synced lyrics at text size `size` (the panel's 22, bigger in the full screen player).
-    pub(crate) fn lyrics(&mut self, animate: bool, size: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// `top`: room above the first line, inside the list (lines scroll on up past it).
+    pub(crate) fn lyrics(&mut self, animate: bool, size: f32, top: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let player = self.player.read(cx);
         let time = player.time;
         let Some(id) = player.current().filter(|t| t.lyrics).and_then(|t| t.catalog_id.clone()) else {
@@ -110,6 +111,7 @@ impl AppView {
                 .detach();
             }))
             .px_6()
+            .pt(u(top))
             // Room to keep even the last lines up at the current line's spot.
             .pb(u(560.))
             .gap_4()
