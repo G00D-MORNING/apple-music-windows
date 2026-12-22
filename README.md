@@ -235,6 +235,6 @@ cargo run            # debug build straight from the source tree
 ---
 
 <sub>
-Apple Music for Windows is an unofficial, private project for personal use by the members of this organization. It is not affiliated with, endorsed by, or sponsored by Apple Inc.
-Apple, the Apple logo, Apple Music, SF Pro and SF Symbols are trademarks of Apple Inc. An Apple Music subscription is required. Please don't redistribute this app or its fonts outside this organization.
+Apple Music for Windows is an unofficial, private project for personal use only. It is not affiliated with, endorsed by, or sponsored by Apple Inc.
+Apple, the Apple logo, Apple Music, SF Pro and SF Symbols are trademarks of Apple Inc. An Apple Music subscription is required.
 </sub>
