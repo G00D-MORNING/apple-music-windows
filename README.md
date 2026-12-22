@@ -6,7 +6,7 @@
   <a href="https://github.com/G00D-MORNING/apple-music-windows/releases/latest/download/Apple-Music-for-Windows.zip"><img src="docs/images/download.png" alt="Download for Windows" height="56"></a>
 </p>
 <p align="center">
-  <sub>Windows 10 and 11 · 64-bit · Works with your Apple Music subscription</sub>
+  <sub>Windows 10 and 11 · 64-bit · Works with your Apple Music subscription. This entire project was coded by ai with help of humans</sub>
 </p>
 
 <br>
